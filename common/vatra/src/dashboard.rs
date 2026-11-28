@@ -1,9 +1,11 @@
 use crate::appearance::{Appearance, ACCENTS, BOLT_OPTIONS, PERCENT_OPTIONS};
-use crate::history::{self, History, DISCHARGE_WINDOWS, WINDOW_SECONDS};
+use crate::history::{self, History, Metric, DISCHARGE_WINDOWS, WINDOW_SECONDS};
+use crate::low_battery::LowBattery;
 use crate::presets::{self, CpuRange, Presets, EPP_OPTIONS};
 use crate::profiles::{Diagnostics, PowerSource, Profile};
 use crate::telemetry::Snapshot;
 use crate::tray::Indicator;
+use crate::{abm, backlight, package_power, tuning, usb, wifi};
 use fontdue::{Font, FontSettings, Metrics};
 use std::collections::HashMap;
 use std::process::Command;
@@ -15,10 +17,10 @@ const MUTED: [u8; 3] = [161, 181, 199];
 pub const SIDEBAR_WIDTH: f32 = 160.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Page { Overview, Modes, Advanced, Diagnostics, Appearance, About }
+pub enum Page { Overview, Modes, Advanced, Diagnostics, Devices, Appearance, About }
 
 impl Page {
-    const ALL: [Self; 6] = [Self::Overview, Self::Modes, Self::Advanced, Self::Diagnostics, Self::Appearance, Self::About];
+    const ALL: [Self; 7] = [Self::Overview, Self::Modes, Self::Advanced, Self::Diagnostics, Self::Appearance, Self::About, Self::Devices];
 
     pub fn title(self) -> &'static str {
         match self {
@@ -26,6 +28,7 @@ impl Page {
             Self::Modes => "Power modes",
             Self::Advanced => "Advanced",
             Self::Diagnostics => "Diagnostics",
+            Self::Devices => "Devices",
             Self::Appearance => "Appearance",
             Self::About => "About",
         }
@@ -143,15 +146,33 @@ fn make_wheel() -> Option<Pixmap> {
 pub struct Review {
     pub args: Vec<String>,
     title: String,
-    rows: Vec<[String; 5]>,
+    rows: Vec<[String; 9]>,
+    kind: ReviewKind,
     pub raising: bool,
 }
 
+fn profile_control_review(label: &str, current: &str, next: &str) -> String {
+    let current = if current.is_empty() { "Unavailable" } else { current };
+    if next.is_empty() {
+        format!("{label}  {current} · Keep current")
+    } else if current == next {
+        format!("{label}  {current} · Same value")
+    } else {
+        format!("{label}  {current} to {next}")
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ReviewKind { Cpu, Wifi, Usb, Abm, Boost, Governor, Charge }
+
 impl Review {
     pub fn has_changes(&self) -> bool {
-        self.rows.iter().any(|[_, current_epp, next_epp, current_cap, next_cap]| {
-            current_epp != next_epp || current_cap != next_cap
-        })
+        self.rows.iter().any(|row| row[1..].chunks_exact(2).any(|pair| !pair[1].is_empty() && pair[0] != pair[1]))
+    }
+
+    pub fn abm_applies_live(&self) -> bool {
+        matches!(self.kind, ReviewKind::Abm)
+            && self.rows.first().is_some_and(|row| !row[3].is_empty())
     }
 
     pub fn load(title: &str, arguments: &[&str], helper: &str) -> Result<Self, String> {
@@ -174,14 +195,27 @@ impl Review {
             Some("normal") => false,
             _ => return Err(invalid.into()),
         };
-        let rows: Vec<[String; 5]> = lines.map(|line| {
-            let fields: Vec<_> = line.split('\t').map(str::to_owned).collect();
+        let rows: Vec<[String; 9]> = lines.map(|line| {
+            let mut fields: Vec<_> = line.split('\t').map(str::to_owned).collect();
+            if fields.len() == 5 { fields.resize(9, String::new()); }
             fields.try_into().map_err(|_| invalid)
         }).collect::<Result<_, _>>()?;
         if rows.is_empty() || rows.len() > 2 { return Err(invalid.into()); }
         let mut args: Vec<String> = arguments.iter().map(|arg| (*arg).to_owned()).collect();
         args.push(format!("--expect={token}"));
-        Ok(Self { args, title: title.into(), rows, raising })
+        let kind = match arguments.first().copied() {
+            Some("--wifi") => ReviewKind::Wifi,
+            Some("--usb") => ReviewKind::Usb,
+            Some("--abm") => ReviewKind::Abm,
+            Some("--tune") => match arguments.get(1).copied() {
+                Some("boost") => ReviewKind::Boost,
+                Some("governor") => ReviewKind::Governor,
+                Some("charge") => ReviewKind::Charge,
+                _ => return Err(invalid.into()),
+            },
+            _ => ReviewKind::Cpu,
+        };
+        Ok(Self { args, title: title.into(), rows, kind, raising })
     }
 }
 
@@ -223,6 +257,7 @@ impl Dashboard {
         cpu_ranges: Result<&[CpuRange; 2], &str>,
         apply_message: &str,
         applying: bool,
+        low_battery: &LowBattery,
         review: Option<&Review>,
         page: Page,
         appearance: Appearance,
@@ -230,6 +265,17 @@ impl Dashboard {
         helper_available: bool,
         cursor: Option<(f64, f64)>,
         range_minutes: u64,
+        history_metric: Metric,
+        wifi: Result<&wifi::Status, &str>,
+        can_edit_wifi: bool,
+        usb: Result<&usb::Status, &str>,
+        can_edit_usb: bool,
+        abm: Result<&abm::Status, &str>,
+        can_edit_abm: bool,
+        device_tab: DeviceTab,
+        backlight: &backlight::Control,
+        tuning: TuningView<'_>,
+        package_power: &package_power::PackagePower,
         battery_fill: Option<f64>,
         animation_phase: f32,
     ) {
@@ -335,23 +381,197 @@ impl Dashboard {
             return;
         }
         if let Some(review) = review {
-            frame.rounded(24.0, 82.0, width - 48.0, 350.0, 16.0, panel);
+            frame.rounded(24.0, 82.0, width - 48.0, 397.0, 16.0, panel);
             frame.text(44.0, 135.0, 25, &format!("Review {}", review.title), TEXT);
             frame.text(44.0, 165.0, 14, "Current settings and proposed changes", MUTED);
-            for (index, [source, old_epp, new_epp, old_limit, new_limit]) in review.rows.iter().enumerate() {
-                let y = 199.0 + index as f32 * 63.0;
-                frame.text(44.0, y, 17, if source == "AC" { "Plugged in" } else { "On battery" }, accent);
-                frame.text(44.0, y + 27.0, 15, &format!("CPU limit  {old_limit} to {new_limit}"), TEXT);
-                let x = width * 0.49;
-                frame.text(x, y + 27.0, 13, &format!("EPP  {old_epp} to {new_epp}"), TEXT);
+            for (index, [source, old_epp, new_epp, old_limit, new_limit, old_gov, new_gov, old_boost, new_boost])
+                in review.rows.iter().enumerate()
+            {
+                let y = 199.0 + index as f32 * 81.0;
+                let source_label = match source.as_str() {
+                    "AC" => "Plugged in",
+                    "BAT" => "On battery",
+                    _ => "All power sources",
+                };
+                frame.text(44.0, y, 17, source_label, accent);
+                match review.kind {
+                    ReviewKind::Wifi | ReviewKind::Usb | ReviewKind::Abm => {
+                        let setting = match review.kind {
+                            ReviewKind::Usb => "USB autosuspend policy",
+                            ReviewKind::Abm => "Saved adaptive backlight level",
+                            _ => "Wi-Fi power saving",
+                        };
+                        let saved = if matches!(review.kind, ReviewKind::Abm) && old_epp == new_epp {
+                            format!("{setting}  {old_epp}")
+                        } else {
+                            format!("{setting}  {old_epp} to {new_epp}")
+                        };
+                        frame.text(44.0, y + 27.0, 15, &saved, TEXT);
+                        if matches!(review.kind, ReviewKind::Abm) && old_limit != new_limit {
+                            frame.text(44.0, y + 53.0, 15,
+                                &format!("Live level  {old_limit} to {new_limit}"), TEXT);
+                        }
+                    }
+                    ReviewKind::Boost | ReviewKind::Governor => {
+                        let label = if matches!(review.kind, ReviewKind::Boost) { "Boost" } else { "Governor" };
+                        frame.text(44.0, y + 27.0, 15, &format!("{label}  {old_epp} to {new_epp}"), TEXT);
+                    }
+                    ReviewKind::Charge => {
+                        frame.text(44.0, y + 27.0, 15, &format!("Start charging  {old_epp} to {new_epp}"), TEXT);
+                        frame.text(44.0, y + 54.0, 15, &format!("Stop charging  {old_limit} to {new_limit}"), TEXT);
+                    }
+                    ReviewKind::Cpu => {
+                        frame.text(44.0, y + 27.0, 15, &format!("CPU limit  {old_limit} to {new_limit}"), TEXT);
+                        let x = width * 0.49;
+                        frame.text(x, y + 27.0, 13, &format!("EPP  {old_epp} to {new_epp}"), TEXT);
+                        frame.text_clipped(44.0, y + 50.0, 13,
+                            &profile_control_review("Governor", old_gov, new_gov), TEXT, x - 62.0);
+                        frame.text_clipped(x, y + 50.0, 13,
+                            &profile_control_review("Boost", old_boost, new_boost), TEXT, width - x - 44.0);
+                    }
+                }
             }
-            frame.text(44.0, 338.0, 14, "Minimum CPU frequency and governor are preserved.", MUTED);
+            let note = match review.kind {
+                ReviewKind::Cpu if review.rows.iter().any(|row| row[8] == "Off") =>
+                    "Boost Off can lower the live CPU limit. The minimum frequency is preserved.",
+                ReviewKind::Cpu => "Settings without an override keep their current TLP policy.",
+                ReviewKind::Abm if review.abm_applies_live() => "Vatra will verify the live level after applying.",
+                ReviewKind::Wifi | ReviewKind::Abm => "The setting takes effect when this power source is active.",
+                ReviewKind::Usb => "Restart for consistent behavior on already connected devices.",
+                ReviewKind::Boost => "Disabling Boost can lower the live CPU ceiling. TLP may reapply its policy.",
+                ReviewKind::Governor => "Changes the live governor. TLP may reapply its saved profile.",
+                ReviewKind::Charge => "Vatra verifies the applied limits. Persistence depends on the hardware.",
+            };
+            frame.text(44.0, 368.0, 14, note, MUTED);
             if review.raising {
-                frame.text(44.0, 368.0, 14, "A higher CPU limit can increase power use and heat.", accent);
+                frame.text(44.0, 399.0, 14, "A higher CPU limit can increase power use and heat.", accent);
             }
             frame.button(44.0, OVERLAY_ACTION_TOP, 132.0, "Cancel", false);
             frame.button(190.0, OVERLAY_ACTION_TOP, 152.0,
                 if review.raising { "Raise and apply" } else { "Apply changes" }, true);
+            return;
+        }
+        if page == Page::Devices {
+            for (index, tab) in DeviceTab::ALL.into_iter().enumerate() {
+                frame.button(device_tab_x(index), 26.0, 124.0, tab.label(), tab == device_tab);
+            }
+            frame.rounded(24.0, 82.0, width - 48.0, 270.0, 16.0, panel);
+            frame.button(width - 151.0, 99.0, 107.0, "Refresh", false);
+            if matches!(device_tab, DeviceTab::Cpu | DeviceTab::Battery) {
+                frame.draw_tuning(width, device_tab, tuning, apply_message);
+                return;
+            }
+            if device_tab == DeviceTab::Display {
+                frame.text(44.0, 121.0, 20, "AMD adaptive backlight", TEXT);
+                let details = match abm {
+                    Ok(status) => {
+                        frame.text_clipped(44.0, 154.0, 14,
+                            &format!("Live · {} · Level {}", status.panel, status.live), accent, width - 88.0);
+                        for (index, (label, level)) in [("Plugged in", status.ac), ("On battery", status.battery)]
+                            .into_iter().enumerate()
+                        {
+                            let y = wifi_y(index);
+                            frame.text(44.0, y + 22.0, 15, label, TEXT);
+                            if can_edit_abm {
+                                for (option, name) in ["Off", "1", "2", "3", "4"].into_iter().enumerate() {
+                                    frame.button(abm_x(option), y, 49.0, name, level == Some(option as u8));
+                                }
+                            } else {
+                                frame.text(abm_x(0), y + 22.0, 15,
+                                    &level.map_or_else(|| "Unset".into(), |value| format!("Level {value}")), MUTED);
+                            }
+                        }
+                        if !status.blocked.is_empty() { &status.blocked }
+                        else if !can_edit_abm { "Changes are available when low-battery protection is idle." }
+                        else { "ABM adapts the backlight to screen content. Higher levels allow more dimming." }
+                    }
+                    Err(error) => error,
+                };
+                frame.text_clipped(44.0, 305.0, 14, details, MUTED, width - 88.0);
+                frame.text_clipped(44.0, 332.0, 14, apply_message, accent, width - 88.0);
+                frame.rounded(24.0, 368.0, width - 48.0, 156.0, 16.0, panel);
+                frame.text(44.0, 408.0, 20, "Screen brightness", TEXT);
+                match &backlight.device {
+                    Ok(device) => {
+                        let percent = backlight.drag.or(backlight.pending).unwrap_or_else(|| device.percent());
+                        frame.text(width - 100.0, 408.0, 18, &format!("{percent}%"), accent);
+                        let track = brightness_track(width);
+                        let filled = track * f32::from(percent) / 100.0;
+                        frame.rounded(BRIGHTNESS_LEFT, BRIGHTNESS_TOP, track, 6.0, 3.0, rgb([47, 62, 79]));
+                        if filled > 0.0 {
+                            frame.rounded(BRIGHTNESS_LEFT, BRIGHTNESS_TOP, filled, 6.0, 3.0, rgb(accent));
+                        }
+                        frame.rounded(BRIGHTNESS_LEFT + filled - 7.0, BRIGHTNESS_TOP - 4.0,
+                            14.0, 14.0, 7.0, rgb(accent));
+                    }
+                    Err(error) => frame.text_clipped(44.0, 450.0, 14, error, MUTED, width - 88.0),
+                }
+                if !backlight.message.is_empty() {
+                    frame.text_clipped(44.0, 490.0, 14, &backlight.message, MUTED, width - 88.0);
+                }
+                return;
+            }
+            frame.text(44.0, 121.0, 20, "Wi-Fi power saving", TEXT);
+            if let Ok(status) = wifi {
+                frame.text_clipped(44.0, 154.0, 14, &format!("Live · {}", status.live), accent, width - 88.0);
+                for (index, (label, current)) in [("Plugged in", &status.ac), ("On battery", &status.battery)]
+                    .into_iter().enumerate()
+                {
+                    let y = wifi_y(index);
+                    frame.text(44.0, y + 22.0, 15, label, TEXT);
+                    if status.blocked.is_empty() && can_edit_wifi {
+                        for (option, value) in ["off", "on"].into_iter().enumerate() {
+                            frame.button(wifi_x(option), y, 84.0,
+                                if value == "on" { "On" } else { "Off" }, current == value);
+                        }
+                    } else {
+                        frame.text(wifi_x(0), y + 22.0, 15, current, MUTED);
+                    }
+                }
+            }
+            let details = match wifi {
+                Err(error) => error,
+                Ok(status) if !status.blocked.is_empty() => &status.blocked,
+                Ok(_) if !can_edit_wifi => "Wi-Fi changes are available when low-battery protection is idle.",
+                Ok(_) => "Choose On or Off to review a change.",
+            };
+            frame.text_clipped(44.0, 320.0, 14, details, MUTED, width - 88.0);
+
+            frame.rounded(24.0, 368.0, width - 48.0, 262.0, 16.0, panel);
+            frame.text(44.0, 407.0, 20, "USB autosuspend", TEXT);
+            let usb_note = match usb {
+                Ok(status) => {
+                    let policy = match status.enabled { Some(true) => "On", Some(false) => "Off", None => "Unset" };
+                    frame.text(44.0, 439.0, 14, &format!("Saved TLP policy: {policy} · All power sources"), TEXT);
+                    if can_edit_usb {
+                        for (index, enabled) in [false, true].into_iter().enumerate() {
+                            frame.button(usb_x(width, index), USB_TOP, 84.0,
+                                if enabled { "On" } else { "Off" }, status.enabled == Some(enabled));
+                        }
+                    }
+                    let auto = status.devices.iter().filter(|device| device.1).count();
+                    let summary = if status.devices.is_empty() {
+                        "Live · No USB peripherals with a readable power policy".into()
+                    } else {
+                        format!("Live · {auto} can autosuspend · {} kept awake", status.devices.len() - auto)
+                    };
+                    frame.text_clipped(44.0, 467.0, 14, &summary, accent, width - 88.0);
+                    for (index, (name, auto)) in status.devices.iter().take(3).enumerate() {
+                        let mode = if *auto { "Auto" } else { "Kept awake" };
+                        frame.text_clipped(44.0, 492.0 + 21.0 * index as f32, 13,
+                            &format!("{name} · {mode}"), MUTED, width - 88.0);
+                    }
+                    if status.devices.len() > 3 {
+                        frame.text(44.0, 556.0, 13, &format!("+{} other devices", status.devices.len() - 3), MUTED);
+                    }
+                    if !status.blocked.is_empty() { status.blocked.as_str() }
+                    else if !can_edit_usb { "USB changes are available when low-battery protection is idle." }
+                    else { "Restart to apply a new policy consistently to connected devices." }
+                }
+                Err(error) => error,
+            };
+            frame.text_clipped(44.0, 585.0, 14, usb_note, MUTED, width - 88.0);
+            frame.text_clipped(44.0, 610.0, 14, apply_message, accent, width - 88.0);
             return;
         }
         if page == Page::Overview && indicator == Indicator::Off {
@@ -361,13 +581,19 @@ impl Dashboard {
             }
         }
         if let Some((selected, diagnostics)) = profiles {
-            if advanced { frame.rounded(24.0, 82.0, width - 48.0, 535.0, 16.0, panel); }
+            if advanced { frame.rounded(24.0, 82.0, width - 48.0, 574.0, 16.0, panel); }
             if !advanced {
-                frame.text(26.0, 109.0, 15, "Choose a mode to review its CPU limits and EPP.", MUTED);
+                let hint = if low_battery.active {
+                    "Temporary Power Saver is active. Manual changes resume when it ends."
+                } else if low_battery.pending {
+                    "Waiting for low-battery protection to finish its current operation."
+                } else { "Choose a mode to review its CPU limits and EPP." };
+                frame.text(26.0, 109.0, 15, hint, MUTED);
                 for (index, mode) in Profile::QUICK.into_iter().enumerate() {
                     let (x, y, w) = mode_card(width, index);
                     let active = active_mode == Some(mode);
-                    let hovered = !applying && frame.hovered(x, y, w, MODE_HEIGHT);
+                    let hovered = !applying && !low_battery.blocks_manual_changes()
+                        && frame.hovered(x, y, w, MODE_HEIGHT);
                     let surface = if active { [49, 42, 35] } else if hovered { [36, 49, 64] } else { [24, 33, 44] };
                     let border = if active { accent } else if hovered { [107, 142, 169] } else { [49, 63, 79] };
                     frame.rounded(x, y, w, MODE_HEIGHT, 15.0, rgb(border));
@@ -376,7 +602,8 @@ impl Dashboard {
                     frame.mode_icon(mode, x + 26.0, y + 24.0);
                     frame.text(x + 65.0, y + 39.0, 20, mode.name(), TEXT);
                     if active {
-                        frame.text(x + w - 62.0, y + 37.0, 12, "Active", accent);
+                        frame.text(x + w - 62.0, y + 37.0, 12,
+                            if low_battery.active { "Saved" } else { "Active" }, accent);
                     }
                     let description = match mode {
                         Profile::Automatic => "Dynamic CPU range · follows AC/BAT",
@@ -387,7 +614,8 @@ impl Dashboard {
                         Profile::Custom => unreachable!(),
                     };
                     let edited = PowerSource::ALL.into_iter().any(|source|
-                        presets.cap(mode, source).is_some() || presets.has_override(mode, source));
+                        presets.cap(mode, source).is_some() || presets.has_override(mode, source)
+                            || presets.has_knobs(mode, source));
                     frame.text_clipped(x + 18.0, y + 79.0, 15,
                         if edited { "Uses your saved AC and battery settings" } else { description }, MUTED, w - 36.0);
                 }
@@ -408,6 +636,33 @@ impl Dashboard {
                     frame.rounded(43.0, 470.0, width - 86.0, 4.0, 2.0, rgb([51, 64, 80]));
                     frame.rounded(43.0 + progress, 470.0, 62.0, 4.0, 2.0, rgb(accent));
                 }
+                frame.rounded(24.0, 508.0, width - 48.0, 132.0, 15.0, panel);
+                frame.text(43.0, 542.0, 18, "Low-battery Power Saver", TEXT);
+                if !applying && !low_battery.pending {
+                    if helper_available && low_battery.enabled() && !low_battery.running() {
+                        frame.button(width - 351.0, LOW_BATTERY_BUTTON_Y, 84.0, "Retry", true);
+                    }
+                    if !low_battery.running() {
+                        frame.button(width - 256.0, LOW_BATTERY_BUTTON_Y, 84.0,
+                            &format!("≤ {}%", low_battery.threshold()), false);
+                    }
+                    if helper_available || low_battery.enabled() {
+                        frame.button(width - 161.0, LOW_BATTERY_BUTTON_Y, 116.0,
+                            if low_battery.enabled() { "Turn off" } else { "Turn on" }, low_battery.enabled());
+                    }
+                }
+                let active_details = low_battery.active.then(|| {
+                    let base = active_mode.map_or("TLP settings", Profile::name);
+                    format!("Saved: {base}   ·   Temporary CPU limit: {}   ·   EPP: {}", snapshot.maximum, snapshot.epp)
+                });
+                let details = if let Some(details) = active_details.as_deref() { details }
+                    else if !low_battery.message.is_empty() { &low_battery.message }
+                    else if !helper_available { "Install the Vatra TLP helper to enable protection." }
+                    else if low_battery.enabled() { "Protection is paused. Select Retry to resume." }
+                    else { "Automatically limits CPU speed and favors energy savings." };
+                frame.text_clipped(43.0, 575.0, 14, details, MUTED, width - 86.0);
+                frame.text_clipped(43.0, 605.0, 14, &format!("Starts at {}% · Restores at {}% or when plugged in",
+                    low_battery.threshold(), low_battery.threshold() + 5), MUTED, width - 86.0);
                 return;
             }
             frame.text(40.0, 115.0, 20, "CPU preferences", TEXT);
@@ -429,8 +684,9 @@ impl Dashboard {
             let automatic_current = selected == Profile::Automatic
                 && diagnostics.automatic_is_current(snapshot, presets, cpu_ranges.ok());
             let saved_cap = source.and_then(|source| presets.cap(selected, source));
+            let has_knobs = source.is_some_and(|source| presets.has_knobs(selected, source));
             let requested = source.and_then(|source| presets.requested_epp(selected, source, snapshot))
-                .or_else(|| saved_cap.map(|_| "keep"));
+                .or_else(|| (saved_cap.is_some() || has_knobs).then_some("keep"));
             let range = source.and_then(|source| presets::cpu_range(cpu_ranges.ok(), source));
             let selected_cap = range.map(|range| saved_cap.unwrap_or_else(|| range.default_cap(selected)));
             if let Some((range, cap)) = range.zip(selected_cap).filter(|_| selected.editable()) {
@@ -465,6 +721,30 @@ impl Dashboard {
                 }
             }
             if let Some(source) = source {
+                let cpu = tuning.cpu.ok();
+                frame.text(40.0, PROFILE_BOOST_Y + 22.0, 14, "Boost", TEXT);
+                frame.text(40.0, PROFILE_GOVERNOR_Y + 22.0, 14, "Governor", TEXT);
+                let boost = presets.knob(selected, source, "boost");
+                let governor = presets.knob(selected, source, "governor");
+                for (index, (value, label)) in [(None, "Keep current"), (Some("0"), "Off"), (Some("1"), "On")]
+                    .into_iter().enumerate()
+                {
+                    if value.is_none() || cpu.is_some_and(tuning::Cpu::supports_preset_boost) {
+                        frame.button(profile_boost_x(index), PROFILE_BOOST_Y, if index == 0 { 115.0 } else { 58.0 },
+                            label, boost == value);
+                    }
+                }
+                if !cpu.is_some_and(tuning::Cpu::supports_preset_boost) {
+                    frame.text_clipped(271.0, PROFILE_BOOST_Y + 22.0, 13,
+                        "Per-source Boost unavailable with this driver or TLP.", MUTED, width - 315.0);
+                }
+                frame.button(135.0, PROFILE_GOVERNOR_Y, 115.0, "Keep current", governor.is_none());
+                if let Some(cpu) = cpu.filter(|cpu| cpu.governor.editable()) {
+                    for (index, option) in cpu.governors().enumerate() {
+                        frame.button(profile_governor_x(index), PROFILE_GOVERNOR_Y, 76.0, option,
+                            governor == Some(option));
+                    }
+                }
                 let active = diagnostics.source == Some(source);
                 let [current_epp, max] = if active {
                     [snapshot.epp.clone(), snapshot.maximum_khz
@@ -479,19 +759,19 @@ impl Dashboard {
                 } else {
                     selected_cap.map_or_else(|| "Unavailable".into(), |khz| presets::limit_label(u64::from(khz)))
                 };
-                frame.rounded(40.0, 308.0, width - 80.0, 155.0, 12.0, rgb([19, 26, 37]));
+                frame.rounded(40.0, 392.0, width - 80.0, 140.0, 12.0, rgb([19, 26, 37]));
                 let middle = width * 0.40;
                 let end = width * 0.67;
-                frame.text(56.0, 340.0, 17, "Preview", TEXT);
-                frame.text(middle, 340.0, 13, if active { "Current" } else { "Saved in TLP" }, MUTED);
-                frame.text(end, 340.0, 13, if automatic_current { "Automatic" } else { "After apply" },
+                frame.text(56.0, 418.0, 17, "Preview", TEXT);
+                frame.text(middle, 418.0, 13, if active { "Current" } else { "Saved in TLP" }, MUTED);
+                frame.text(end, 418.0, 13, if automatic_current { "Automatic" } else { "After apply" },
                     if automatic_current { MUTED } else { accent });
-                frame.text(56.0, 381.0, 15, "Energy preference", TEXT);
-                frame.text(middle, 381.0, 13, &current_epp, TEXT);
-                frame.text(end, 381.0, 13, after, if automatic_current { TEXT } else { accent });
-                frame.text(56.0, 422.0, 15, "Maximum CPU speed", TEXT);
-                frame.text(middle, 422.0, 13, &max, TEXT);
-                frame.text(end, 422.0, 13, &proposed_limit, if automatic_current { TEXT } else { accent });
+                frame.text(56.0, 453.0, 15, "Energy preference", TEXT);
+                frame.text(middle, 453.0, 13, &current_epp, TEXT);
+                frame.text(end, 453.0, 13, after, if automatic_current { TEXT } else { accent });
+                frame.text(56.0, 492.0, 15, "Maximum CPU speed", TEXT);
+                frame.text(middle, 492.0, 13, &max, TEXT);
+                frame.text(end, 492.0, 13, &proposed_limit, if automatic_current { TEXT } else { accent });
             }
             let changes_cap = saved_cap.is_some() || selected.id() != "custom";
             let preflight = if changes_cap && cpu_ranges.is_err() {
@@ -504,23 +784,28 @@ impl Dashboard {
                 "Preset edits are saved. Switch power source to apply here.".into()
             } else {
                 requested.map_or_else(|| "Choose an energy preference or a CPU limit.".into(), |value| {
-                    if changes_cap && (value == "keep" || value == snapshot.epp.as_str()) {
+                    if has_knobs {
+                        "Review the selected governor, Boost, and CPU settings before applying.".into()
+                    } else if changes_cap && (value == "keep" || value == snapshot.epp.as_str()) {
                         "Review the selected CPU limit before applying.".into()
                     } else {
                         diagnostics.preflight(value, source, snapshot).replace(" → ", " to ")
                     }
                 })
             };
-            frame.text_clipped(40.0, 492.0, 14, &preflight, accent, width - 80.0);
+            frame.text_clipped(40.0, 562.0, 14, &preflight, accent, width - 80.0);
             let eligible = if selected.editable() {
-                (!changes_cap || range.is_some()) && diagnostics.apply_target(requested, source, snapshot, changes_cap).is_some()
+                (!changes_cap || range.is_some()) && diagnostics.apply_target(requested, source, snapshot, changes_cap || has_knobs).is_some()
             } else {
                 !automatic_current && diagnostics.quick_target(selected, snapshot, presets).is_ok() && range.is_some()
             };
-            if helper_available && eligible && !applying {
+            if helper_available && eligible && !applying && !low_battery.blocks_manual_changes() {
                 frame.button(40.0, APPLY_TOP, APPLY_WIDTH, "Review changes", false);
             }
-            if !apply_message.is_empty() {
+            if low_battery.blocks_manual_changes() {
+                frame.text_clipped(40.0, APPLY_TOP + 22.0, 13,
+                    "Manual changes resume when low-battery protection is idle.", MUTED, width - 88.0);
+            } else if !apply_message.is_empty() {
                 frame.text_clipped(205.0, APPLY_TOP + 22.0, 13, apply_message, MUTED, width - 245.0);
             } else if !helper_available {
                 frame.text(40.0, APPLY_TOP + 22.0, 13, "Apply requires the Vatra TLP helper.", MUTED);
@@ -576,14 +861,28 @@ impl Dashboard {
 
         frame.rounded(24.0, 310.0, width - 48.0, 68.0, 16.0, panel);
         frame.text(44.0, 337.0, 13, "Power mode", MUTED);
-        let mode_label = active_mode.map(Profile::name).unwrap_or("No matching preset");
-        frame.text(44.0, 360.0, 18, mode_label, if active_mode.is_some() { accent } else { TEXT });
+        let mode_label = if low_battery.active {
+            let base = active_mode.map_or("TLP settings", Profile::name);
+            format!("{base}  ·  Temporary Power Saver")
+        } else { active_mode.map_or("No matching preset", Profile::name).into() };
+        frame.text_clipped(44.0, 360.0, 18, &mode_label,
+            if active_mode.is_some() || low_battery.active { accent } else { TEXT }, width - 240.0);
+        let package_x = width * 0.51;
+        frame.text(package_x, 337.0, 13, "CPU package · Average", MUTED);
+        let package_value = match package_power.watts {
+            Some(watts) => format!("{watts:.1} W"),
+            None if package_power.available => "Measuring…".into(),
+            None => "Unavailable".into(),
+        };
+        frame.text(package_x, 360.0, 16, &package_value, TEXT);
         frame.button(width - MODE_BUTTON_INSET, MODE_BUTTON_TOP, 132.0, "Change mode", false);
 
         let chart_bottom = (height - 24.0 - DISCHARGE_STATS_HEIGHT).min(CHART_TOP + 330.0);
         frame.rounded(24.0, CHART_TOP, width - 48.0, chart_bottom - CHART_TOP, 16.0, panel);
-        frame.text(44.0, CHART_TOP + 32.0, 19, "Battery power history", TEXT);
-        frame.text(44.0, CHART_TOP + 54.0, 13, "Positive: charging  /  Negative: discharging", MUTED);
+        frame.text(44.0, CHART_TOP + 32.0, 19, "Battery history", TEXT);
+        for (index, metric) in Metric::ALL.into_iter().enumerate() {
+            frame.button(metric_x(index), METRIC_TOP, metric_width(metric), metric.label(), metric == history_metric);
+        }
         let slider_x = width - 207.0;
         frame.text(slider_x - 66.0, CHART_TOP + 33.0, 13, &format!("{range_minutes} min"), TEXT);
         frame.rounded(slider_x, SLIDER_TOP, SLIDER_WIDTH, 6.0, 3.0, rgb([47, 62, 79]));
@@ -597,28 +896,59 @@ impl Dashboard {
         let end = history::now();
         let seconds = (range_minutes * 60).min(WINDOW_SECONDS);
         let start = end.saturating_sub(seconds);
-        let points = || history.points().filter(move |(time, _)| (start..=end).contains(time));
-        let (low, high) = points().filter_map(|(_, watts)| watts)
-            .fold((0.0_f64, 0.0_f64), |(low, high), watts| (low.min(watts), high.max(watts)));
-        let low = low.floor() as f32;
-        let high = if low == 0.0 { high.ceil().max(1.0) } else { high.ceil() } as f32;
-        let value_y = |watts: f32| top + plot_height * (high - watts) / (high - low);
-        let reference = if low < 0.0 && high > 0.0 { 0.0 } else { (low + high) / 2.0 };
+        let points = || history.points(history_metric, start, end);
+        let mut readings = points().filter_map(|(_, value)| value);
+        let first = readings.next();
+        let (minimum, maximum) = readings.fold(
+            (first.unwrap_or(0.0), first.unwrap_or(0.0)),
+            |(minimum, maximum), value| (minimum.min(value), maximum.max(value)),
+        );
+        let (low, high) = match history_metric {
+            Metric::Power => {
+                let low = minimum.min(0.0).floor();
+                let high = maximum.max(0.0).ceil();
+                (low, if high == low { 1.0 } else { high })
+            }
+            Metric::Charge => (0.0, 100.0),
+            Metric::Temperature => {
+                let low = (minimum / 5.0).floor() * 5.0;
+                let high = (maximum / 5.0).ceil() * 5.0;
+                (low, high.max(low + 5.0))
+            }
+        };
+        let (low, high) = (low as f32, high as f32);
+        let value_y = |value: f64| top + plot_height * (high - value as f32) / (high - low);
+        let point_x = |time: u64| left + plot_width * (time - start) as f32 / seconds as f32;
+        let reference = if history_metric == Metric::Power && low < 0.0 && high > 0.0 {
+            0.0
+        } else {
+            (low + high) / 2.0
+        };
         let axis = rgb([69, 86, 105]);
         for value in [high, reference, low] {
-            let y = value_y(value);
+            let y = value_y(f64::from(value));
             frame.rect(left, y, plot_width, 1.0, axis);
-            let label = if value.fract() == 0.0 { format!("{value:.0} W") } else { format!("{value:.1} W") };
-            frame.text(35.0, y + 4.0, 10, &label, MUTED);
+            if first.is_some() || history_metric != Metric::Temperature {
+                let unit = history_metric.unit();
+                let label = if value.fract() == 0.0 { format!("{value:.0} {unit}") } else { format!("{value:.1} {unit}") };
+                frame.text(35.0, y + 4.0, 10, &label, MUTED);
+            }
         }
         let mut path = PathBuilder::new();
         let mut previous = None;
-        let mut available = false;
+        let hovered_time = frame.cursor.and_then(|(x, y)| {
+            let x = x as f32;
+            let y = y as f32;
+            if !((left..=left + plot_width).contains(&x) && (top..=top + plot_height).contains(&y)) {
+                return None;
+            }
+            Some(start + (seconds as f32 * (x - left) / plot_width).round() as u64)
+        });
+        let mut closest = None;
         for (time, value) in points() {
-            let Some(watts) = value else { previous = None; continue };
-            available = true;
-            let x = left + plot_width * (time - start) as f32 / seconds as f32;
-            let y = value_y(watts as f32);
+            let Some(value) = value else { previous = None; continue };
+            let x = point_x(time);
+            let y = value_y(value);
             if previous.is_some_and(|last| time - last <= 6) {
                 path.line_to(x + SIDEBAR_WIDTH, y);
             } else {
@@ -626,6 +956,12 @@ impl Dashboard {
                 frame.rect(x - 1.0, y - 1.0, 2.0, 2.0, rgb(accent));
             }
             previous = Some(time);
+            if let Some(target) = hovered_time {
+                let distance = time.abs_diff(target);
+                if distance <= 3 && closest.is_none_or(|(best, _, _)| distance < best) {
+                    closest = Some((distance, time, value));
+                }
+            }
         }
         if let Some(path) = path.finish() {
             let mut paint = Paint::default();
@@ -633,8 +969,29 @@ impl Dashboard {
             let stroke = Stroke { width: 2.0, ..Stroke::default() };
             frame.pixels.stroke_path(&path, &paint, &stroke, Transform::from_scale(scale, scale), None);
         }
-        if !available {
-            frame.text(left + 16.0, top + plot_height / 2.0, 13, "Waiting for charge or discharge readings", MUTED);
+        let subtitle = if let Some((_, time, value)) = closest {
+            let x = point_x(time);
+            frame.rect(x, top, 1.0, plot_height, axis);
+            frame.rounded(x - 3.0, value_y(value) - 3.0, 6.0, 6.0, 3.0, rgb(accent));
+            let age = end - time;
+            format!("{value:.1} {}  ·  {}m {:02}s ago", history_metric.unit(), age / 60, age % 60)
+        } else {
+            match history_metric {
+                Metric::Power => "Positive: charging  /  Negative: discharging",
+                Metric::Charge => "Battery charge level",
+                Metric::Temperature => "Battery temperature reported by the driver",
+            }.into()
+        };
+        frame.text(44.0, CHART_TOP + 54.0, 13, &subtitle, MUTED);
+        if first.is_none() {
+            let message = match history_metric {
+                Metric::Power => "Waiting for charge or discharge readings",
+                Metric::Charge => "No battery charge readings in this range",
+                Metric::Temperature if snapshot.battery.as_ref().is_some_and(|battery| battery.temperature.is_some()) =>
+                    "Waiting for battery temperature readings",
+                Metric::Temperature => "The battery driver is not reporting a temperature",
+            };
+            frame.text(left + 16.0, top + plot_height / 2.0, 13, message, MUTED);
         }
         let oldest = format!("{range_minutes} min ago");
         for (offset, label) in [(0.0, oldest.as_str()), (1.0, "Now")] {
@@ -663,7 +1020,219 @@ impl Dashboard {
     }
 }
 
-const OVERLAY_ACTION_TOP: f32 = 384.0;
+impl Frame<'_> {
+    fn draw_tuning(&mut self, width: f32, tab: DeviceTab, state: TuningView<'_>, message: &str) {
+        let muted = width - 88.0;
+        if tab == DeviceTab::Cpu {
+            self.text(44.0, 121.0, 20, "CPU controls", TEXT);
+            match state.cpu {
+                Ok(cpu) => {
+                    let boost = match cpu.boost.first.as_str() { "0" => "Off", "1" => "On", "mixed" => "Mixed", _ => "Unavailable" };
+                    self.text(44.0, 173.0, 15, &format!("Boost · {boost}"), TEXT);
+                    if state.editable && cpu.boost.editable() {
+                        for (index, (value, label)) in [("0", "Off"), ("1", "On")].into_iter().enumerate() {
+                            self.button(wifi_x(index), BOOST_Y, 84.0, label, cpu.boost.first == value);
+                        }
+                    } else if !cpu.boost.blocked.is_empty() {
+                        self.text_clipped(208.0, 173.0, 13, &cpu.boost.blocked, MUTED, width - 252.0);
+                    }
+                    let governor = if cpu.governor.first == "-" { "Unavailable" } else { &cpu.governor.first };
+                    self.text(44.0, 213.0, 15, &format!("Governor · {governor}"), TEXT);
+                    if state.editable && cpu.governor.editable() {
+                        for (index, label) in cpu.governor.second.split(',').filter(|label| !label.is_empty()).enumerate() {
+                            let (x, y) = governor_position(index);
+                            self.button(x, y, 128.0, label, cpu.governor.first == label);
+                        }
+                    } else if !cpu.governor.blocked.is_empty() {
+                        self.text_clipped(44.0, 242.0, 13, &cpu.governor.blocked, MUTED, muted);
+                    }
+                    let note = if state.editable { "Live settings · TLP may reapply its saved CPU policy." }
+                        else { "Changes are available when low-battery protection is idle." };
+                    self.text_clipped(44.0, 327.0, 13, note, MUTED, muted);
+                }
+                Err(error) => self.text_clipped(44.0, 164.0, 14, error, MUTED, muted),
+            }
+        } else {
+            self.text(44.0, 121.0, 20, "Battery charge thresholds", TEXT);
+            match state.charge {
+                Ok(status) => {
+                    for (index, label) in ["Start charging", "Stop charging"].into_iter().enumerate() {
+                        let y = threshold_y(index);
+                        self.text(44.0, y + 22.0, 15, label, TEXT);
+                        if let Some(value) = state.draft[index] {
+                            self.text(267.0, y + 22.0, 16, &format!("{value}%"), self.accent);
+                            let live = status.thresholds()[index].unwrap_or(value);
+                            if live != value { self.text(388.0, y + 22.0, 13, &format!("Live: {live}%"), MUTED); }
+                            if state.editable && status.editable() {
+                                self.button(208.0, y, 40.0, "−", false);
+                                self.button(331.0, y, 40.0, "+", false);
+                            }
+                        } else {
+                            self.text(208.0, y + 22.0, 14, "Unavailable", MUTED);
+                        }
+                    }
+                    if state.editable && status.editable() && status.thresholds() != state.draft {
+                        self.button(44.0, CHARGE_REVIEW_Y, 170.0, "Review thresholds", true);
+                    }
+                    let note = if !status.blocked.is_empty() { &status.blocked }
+                        else if !state.editable { "Changes are available when low-battery protection is idle." }
+                        else { "Use − or + to adjust the supported thresholds, then review the change." };
+                    self.text_clipped(44.0, 327.0, 13, note, MUTED, muted);
+                    if !status.device.is_empty() {
+                        self.text_clipped(width - 265.0, 122.0, 13, &status.device, MUTED, 108.0);
+                    }
+                }
+                Err(error) => self.text_clipped(44.0, 164.0, 14, error, MUTED, muted),
+            }
+        }
+        self.text_clipped(44.0, 377.0, 14, message, self.accent, muted);
+    }
+}
+
+const OVERLAY_ACTION_TOP: f32 = 429.0;
+
+fn wifi_x(index: usize) -> f32 { 208.0 + index as f32 * 92.0 }
+fn wifi_y(index: usize) -> f32 { 177.0 + index as f32 * 55.0 }
+
+const BRIGHTNESS_LEFT: f32 = 48.0;
+const BRIGHTNESS_TOP: f32 = 441.0;
+
+fn brightness_track(width: f32) -> f32 { (width - 96.0).max(1.0) }
+
+pub fn brightness_hit(width: f64, x: f64, y: f64) -> bool {
+    let left = f64::from(BRIGHTNESS_LEFT);
+    let top = f64::from(BRIGHTNESS_TOP);
+    (left - 8.0..=left + f64::from(brightness_track(width as f32)) + 8.0).contains(&x)
+        && (top - 12.0..=top + 18.0).contains(&y)
+}
+
+pub fn brightness_percent(width: f64, x: f64) -> u8 {
+    let position = (x - f64::from(BRIGHTNESS_LEFT)) / f64::from(brightness_track(width as f32));
+    (position.clamp(0.0, 1.0) * 100.0).round().max(1.0) as u8
+}
+
+const USB_TOP: f32 = 385.0;
+fn usb_x(width: f32, index: usize) -> f32 { width - 220.0 + index as f32 * 92.0 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DeviceTab { Peripherals, Display, Cpu, Battery }
+
+impl DeviceTab {
+    const ALL: [Self; 4] = [Self::Peripherals, Self::Display, Self::Cpu, Self::Battery];
+    fn label(self) -> &'static str {
+        match self {
+            Self::Peripherals => "Peripherals",
+            Self::Display => "Display",
+            Self::Cpu => "CPU",
+            Self::Battery => "Battery",
+        }
+    }
+}
+
+fn device_tab_x(index: usize) -> f32 { 170.0 + index as f32 * 132.0 }
+fn abm_x(index: usize) -> f32 { 208.0 + index as f32 * 57.0 }
+
+pub enum DeviceEdit {
+    Refresh, Tab(DeviceTab), Wifi(&'static str, &'static str), Usb(&'static str), Abm(&'static str, &'static str),
+    CpuBoost(&'static str), Governor(usize), Threshold(usize, i8), ReviewThresholds,
+}
+
+#[derive(Clone, Copy)]
+pub struct TuningView<'a> {
+    pub cpu: Result<&'a tuning::Cpu, &'a str>,
+    pub charge: Result<&'a tuning::OptionState, &'a str>,
+    pub draft: [Option<u8>; 2],
+    pub editable: bool,
+}
+
+const BOOST_Y: f32 = 151.0;
+const CHARGE_REVIEW_Y: f32 = 267.0;
+
+fn governor_position(index: usize) -> (f32, f32) {
+    (44.0 + 139.0 * (index % 4) as f32, 225.0 + 40.0 * (index / 4) as f32)
+}
+
+fn threshold_y(index: usize) -> f32 { 153.0 + 52.0 * index as f32 }
+
+fn tuning_hit(x: f64, y: f64, tab: DeviceTab, state: TuningView<'_>) -> Option<DeviceEdit> {
+    if !state.editable { return None; }
+    if tab == DeviceTab::Cpu {
+        let cpu = state.cpu.ok()?;
+        if cpu.boost.editable() {
+            for (index, level) in ["0", "1"].into_iter().enumerate() {
+                if cpu.boost.first != level && hit(x, y, wifi_x(index), BOOST_Y, 84.0) {
+                    return Some(DeviceEdit::CpuBoost(level));
+                }
+            }
+        }
+        if cpu.governor.editable() {
+            for (index, label) in cpu.governor.second.split(',').enumerate() {
+                let (left, top) = governor_position(index);
+                if !label.is_empty() && cpu.governor.first != label && hit(x, y, left, top, 128.0) {
+                    return Some(DeviceEdit::Governor(index));
+                }
+            }
+        }
+    } else if state.charge.ok()?.editable() {
+        for (index, value) in state.draft.into_iter().enumerate() {
+            if value.is_some() {
+                for (left, delta) in [(208.0, -5), (331.0, 5)] {
+                    if hit(x, y, left, threshold_y(index), 40.0) {
+                        return Some(DeviceEdit::Threshold(index, delta));
+                    }
+                }
+            }
+        }
+        if state.charge.ok()?.thresholds() != state.draft && hit(x, y, 44.0, CHARGE_REVIEW_Y, 170.0) {
+            return Some(DeviceEdit::ReviewThresholds);
+        }
+    }
+    None
+}
+
+pub fn device_hit(width: f64, x: f64, y: f64, tab: DeviceTab, (wifi, usb, abm): (bool, bool, bool),
+    tuning: TuningView<'_>) -> Option<DeviceEdit> {
+    for (index, option) in DeviceTab::ALL.into_iter().enumerate() {
+        if hit(x, y, device_tab_x(index), 26.0, 124.0) {
+            return Some(DeviceEdit::Tab(option));
+        }
+    }
+    if hit(x, y, width as f32 - 151.0, 99.0, 107.0) {
+        return Some(DeviceEdit::Refresh);
+    }
+    if matches!(tab, DeviceTab::Cpu | DeviceTab::Battery) {
+        return tuning_hit(x, y, tab, tuning);
+    }
+    if tab == DeviceTab::Display {
+        if abm {
+            for (index, source) in ["AC", "BAT"].into_iter().enumerate() {
+                for (option, level) in ["0", "1", "2", "3", "4"].into_iter().enumerate() {
+                    if hit(x, y, abm_x(option), wifi_y(index), 49.0) {
+                        return Some(DeviceEdit::Abm(source, level));
+                    }
+                }
+            }
+        }
+        return None;
+    }
+    if wifi {
+        for (index, source) in ["AC", "BAT"].into_iter().enumerate() {
+            for (option, value) in ["off", "on"].into_iter().enumerate() {
+                if hit(x, y, wifi_x(option), wifi_y(index), 84.0) {
+                    return Some(DeviceEdit::Wifi(source, value));
+                }
+            }
+        }
+    }
+    if usb {
+        for (index, value) in ["0", "1"].into_iter().enumerate() {
+            if hit(x, y, usb_x(width as f32, index), USB_TOP, 84.0) {
+                return Some(DeviceEdit::Usb(value));
+            }
+        }
+    }
+    None
+}
 
 pub fn github_hit(x: f64, y: f64) -> bool { hit(x, y, 44.0, 264.0, 132.0) }
 
@@ -680,6 +1249,22 @@ pub fn overlay_hit(x: f64, y: f64) -> Option<bool> {
 const MODE_HEIGHT: f32 = 108.0;
 const CHART_TOP: f32 = 394.0;
 const DISCHARGE_STATS_HEIGHT: f32 = 120.0;
+const METRIC_TOP: f32 = CHART_TOP + 10.0;
+const METRIC_WIDTH: f32 = 104.0;
+
+fn metric_x(index: usize) -> f32 {
+    190.0 + 93.0 * index as f32
+}
+
+fn metric_width(metric: Metric) -> f32 {
+    if metric == Metric::Temperature { METRIC_WIDTH } else { 87.0 }
+}
+
+pub fn metric_hit(x: f64, y: f64) -> Option<Metric> {
+    Metric::ALL.into_iter().enumerate()
+        .find(|(index, metric)| hit(x, y, metric_x(*index), METRIC_TOP, metric_width(*metric)))
+        .map(|(_, metric)| metric)
+}
 const SLIDER_TOP: f32 = CHART_TOP + 25.0;
 const SLIDER_WIDTH: f32 = 156.0;
 const MODE_BUTTON_TOP: f32 = 327.0;
@@ -688,6 +1273,30 @@ const MODE_BUTTON_INSET: f32 = 176.0;
 fn mode_card(width: f32, index: usize) -> (f32, f32, f32) {
     let card = (width - 64.0) / 2.0;
     (24.0 + (card + 16.0) * (index % 2) as f32, 133.0 + 124.0 * (index / 2) as f32, card)
+}
+
+const LOW_BATTERY_BUTTON_Y: f32 = 520.0;
+
+pub enum LowBatteryEdit { Toggle, Retry, Threshold }
+
+pub fn low_battery_hit(
+    width: f64, x: f64, y: f64, low_battery: &LowBattery, applying: bool, helper: bool,
+) -> Option<LowBatteryEdit> {
+    let top = f64::from(LOW_BATTERY_BUTTON_Y);
+    if applying || low_battery.pending || !(top..top + f64::from(BUTTON_HEIGHT)).contains(&y) {
+        return None;
+    }
+    if (helper || low_battery.enabled()) && (width - 161.0..width - 45.0).contains(&x) {
+        Some(LowBatteryEdit::Toggle)
+    } else if !low_battery.running() && (width - 256.0..width - 172.0).contains(&x) {
+        Some(LowBatteryEdit::Threshold)
+    } else if helper && low_battery.enabled() && !low_battery.running()
+        && (width - 351.0..width - 267.0).contains(&x)
+    {
+        Some(LowBatteryEdit::Retry)
+    } else {
+        None
+    }
 }
 
 pub fn quick_mode_hit(width: f64, x: f64, y: f64) -> Option<Profile> {
@@ -709,7 +1318,7 @@ pub fn slider_minutes(width: f64, x: f64) -> u64 {
 const HEADER_INSET: f32 = 156.0;
 const PROFILE_WIDTH: f32 = 124.0;
 const BUTTON_HEIGHT: f32 = 34.0;
-const APPLY_TOP: f32 = 512.0;
+const APPLY_TOP: f32 = 582.0;
 const APPLY_WIDTH: f32 = 148.0;
 
 pub fn hits_apply(x: f64, y: f64) -> bool {
@@ -743,6 +1352,40 @@ fn hit(x: f64, y: f64, left: f32, top: f32, width: f32) -> bool {
 
 fn profile_x(index: usize) -> f32 {
     40.0 + index as f32 * (PROFILE_WIDTH + 8.0)
+}
+
+const PROFILE_BOOST_Y: f32 = 296.0;
+const PROFILE_GOVERNOR_Y: f32 = 338.0;
+
+fn profile_boost_x(index: usize) -> f32 { [135.0, 258.0, 324.0][index] }
+fn profile_governor_x(index: usize) -> f32 { 257.0 + index as f32 * 79.0 }
+
+pub enum ProfileKnob { Boost(Option<&'static str>), Governor(Option<usize>) }
+
+pub fn profile_knob_hit(x: f64, y: f64, cpu: Option<&tuning::Cpu>) -> Option<ProfileKnob> {
+    if hit(x, y, 135.0, PROFILE_BOOST_Y, 115.0) {
+        return Some(ProfileKnob::Boost(None));
+    }
+    if hit(x, y, 135.0, PROFILE_GOVERNOR_Y, 115.0) {
+        return Some(ProfileKnob::Governor(None));
+    }
+    if let Some(cpu) = cpu {
+        if cpu.supports_preset_boost() {
+            for (index, value) in ["0", "1"].into_iter().enumerate() {
+                if hit(x, y, profile_boost_x(index + 1), PROFILE_BOOST_Y, 58.0) {
+                    return Some(ProfileKnob::Boost(Some(value)));
+                }
+            }
+        }
+        if cpu.governor.editable() {
+            for (index, _) in cpu.governors().enumerate() {
+                if hit(x, y, profile_governor_x(index), PROFILE_GOVERNOR_Y, 76.0) {
+                    return Some(ProfileKnob::Governor(Some(index)));
+                }
+            }
+        }
+    }
+    None
 }
 
 const CAP_TOP: f32 = 253.0;

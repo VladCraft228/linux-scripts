@@ -247,6 +247,10 @@ impl Diagnostics {
         Self { tlp, managers, effective_cpu, ac_bat_backend, source, tlp_enabled, managers_clear, config, applied }
     }
 
+    pub fn saved_mode(&self) -> Option<Profile> {
+        self.applied.as_ref().map(|applied| applied.mode)
+    }
+
     pub fn active_mode(
         &self, snapshot: &crate::telemetry::Snapshot, presets: &crate::presets::Presets,
     ) -> Option<Profile> {
@@ -346,6 +350,9 @@ impl Diagnostics {
         ranges: Option<&[crate::presets::CpuRange; 2]>,
     ) -> bool {
         let mode = Profile::Automatic;
+        if PowerSource::ALL.into_iter().any(|source| presets.has_knobs(mode, source)) {
+            return false;
+        }
         if self.active_mode(snapshot, presets) != Some(mode) {
             return false;
         }

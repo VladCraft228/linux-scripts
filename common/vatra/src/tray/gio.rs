@@ -1,5 +1,5 @@
-// Narrow GIO ABI used by the tray worker. All objects and callbacks live on
-// its GLib main context. GVariant and GObject have different ownership APIs.
+// Narrow GIO ABI for the tray and the logind backlight call.
+// GVariant and GObject have different ownership APIs.
 use std::ffi::{c_char, c_int, c_uint, c_void};
 
 pub type Ptr = *mut c_void;

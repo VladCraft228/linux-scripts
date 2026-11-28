@@ -8,11 +8,9 @@ use std::ptr::{null, null_mut};
 use std::sync::mpsc::{self, Receiver};
 use std::thread::{self, JoinHandle};
 
-#[path = "gio.rs"]
-mod gio;
 #[path = "icon.rs"]
 mod icon;
-use gio::*;
+use crate::gio::*;
 
 const WATCHER: &CStr = c"org.kde.StatusNotifierWatcher";
 const WATCHER_PATH: &CStr = c"/StatusNotifierWatcher";
@@ -77,13 +75,18 @@ struct Reading {
     mode: String,
     ready: bool,
     login: bool,
+    window_open: bool,
     tooltip: String,
 }
 
 impl Reading {
+    fn window_entry(&self) -> (i32, &'static str) {
+        if self.window_open { (10, "Quit Vatra") } else { (1, "Open Vatra") }
+    }
+
     fn parse(wire: &str) -> Option<Self> {
-        let fields: Vec<_> = wire.trim_end_matches('\n').splitn(9, '\t').collect();
-        let [level, charging, mode, ready, login, hex, percent, bolt, tip] = *fields.as_slice() else {
+        let fields: Vec<_> = wire.trim_end_matches('\n').splitn(10, '\t').collect();
+        let [level, charging, mode, ready, login, hex, percent, bolt, window_open, tip] = *fields.as_slice() else {
             return None;
         };
         let color = |i: usize| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok();
@@ -94,6 +97,7 @@ impl Reading {
                 percent: percent.parse().ok()?, bolt: bolt.parse().ok()?,
             },
             mode: mode.into(), ready: ready == "1", login: login == "1",
+            window_open: window_open == "1",
             tooltip: tip.replace("\\n", "\n"),
         })
     }
@@ -123,7 +127,8 @@ impl Service {
         let Some(next) = Reading::parse(wire) else { return };
         let image_changed = self.reading.icon != next.icon;
         let tip_changed = self.reading.tooltip != next.tooltip;
-        let menu_changed = self.reading.mode != next.mode || self.reading.ready != next.ready || self.reading.login != next.login;
+        let menu_changed = self.reading.mode != next.mode || self.reading.ready != next.ready
+            || self.reading.login != next.login || self.reading.window_open != next.window_open;
         self.reading = next;
         if image_changed {
             self.pixmap = pixmap(&self.reading.icon);
@@ -146,11 +151,11 @@ impl Service {
 
     fn activate_menu(&self, id: i32) -> bool {
         let action = match id {
-            1 => Action::Open,
+            1 if !self.reading.window_open => Action::Open,
             3..=6 if self.reading.ready => Action::Mode(Profile::QUICK[(id - 3) as usize]),
             8 => Action::Autostart(!self.reading.login),
             9 => Action::Disable,
-            10 => Action::Quit,
+            10 if self.reading.window_open => Action::Quit,
             _ => return false,
         };
         (self.send)(action);
@@ -160,15 +165,15 @@ impl Service {
     fn menu_props(&self, id: i32) -> Option<Vec<(&'static str, String)>> {
         let (label, toggle, checked) = match id {
             0 => return Some(vec![("children-display", quoted("submenu"))]),
-            2 | 7 => return Some(vec![("type", quoted("separator"))]),
-            1 => ("Open Vatra", "", false),
+            7 => return Some(vec![("type", quoted("separator"))]),
+
             3..=6 => {
                 let mode = Profile::QUICK[(id - 3) as usize];
                 (mode.name(), "radio", self.reading.mode == mode.id())
             }
             8 => ("Start at login", "checkmark", self.reading.login),
             9 => ("Disable tray", "", false),
-            10 => ("Quit Vatra", "", false),
+            id if id == self.reading.window_entry().0 => (self.reading.window_entry().1, "", false),
             _ => return None,
         };
         let mut props = vec![("label", quoted(label))];
@@ -385,7 +390,7 @@ unsafe fn menu_reply(state: &Service, name: &[u8], args: Ptr) -> Option<(&'stati
             let names = array(args, 2, |a, i| string(a, i));
             let props = state.menu_dict(id, &names)?;
             let children = if id == 0 && depth != 0 {
-                (1..=10).map(|id| format!("<({id}, @a{{sv}} {}, @av [])>", state.menu_dict(id, &names).unwrap_or_default()))
+                (3..=9).chain([state.reading.window_entry().0]).map(|id| format!("<({id}, @a{{sv}} {}, @av [])>", state.menu_dict(id, &names).unwrap_or_default()))
                     .collect::<Vec<_>>().join(", ")
             } else { String::new() };
             (c"(u(ia{sv}av))", format!("({}, ({id}, {props}, [{children}]))", state.revision))
@@ -527,7 +532,7 @@ unsafe fn run_service(context: Ptr, bus: Ptr, reader: UnixStream, rx: Receiver<C
     let info = g_dbus_node_info_new_for_xml(xml.as_ptr(), null_mut());
     if info.is_null() { send(Action::Watcher(false)); return; }
     let loop_ = g_main_loop_new(context, 0);
-    let reading = Reading::parse("-\t0\t-\t0\t0\tffb16b\t0\t0\tBattery status unavailable").expect("default reading");
+    let reading = Reading::parse("-\t0\t-\t0\t0\tffb16b\t0\t0\t0\tBattery status unavailable").expect("default reading");
     let mut state = Service {
         bus, loop_, reader, rx, send, owner: None, epoch: 0, probe: 0, pending: 0,
         available: false, active: false, registered: false, stopping: false,
@@ -624,6 +629,14 @@ mod tests {
     }
 
     #[test]
+    fn reading_selects_one_window_action() {
+        for (window, entry) in [(0, (1, "Open Vatra")), (1, (10, "Quit Vatra"))] {
+            let wire = format!("68\t0\tbalanced\t1\t0\tffb16b\t0\t0\t{window}\tVatra");
+            assert_eq!(Reading::parse(&wire).unwrap().window_entry(), entry);
+        }
+    }
+
+    #[test]
     fn isolated_sni_registration_and_recovery() {
         if std::env::var_os("VATRA_TEST_SNI").is_none() { return; }
         let mut fixture = fixture();
@@ -642,7 +655,7 @@ mod tests {
         let prop = |key| call(&name, &path, "org.freedesktop.DBus.Properties.Get", &["org.kde.StatusNotifierItem", key]);
         let before = prop("IconPixmap");
         assert!(before.contains("24, 24"));
-        worker.update("68\t1\tbalanced\t1\t1\t80c1ff\t2\t1\tVatra: 68% charging".into());
+        worker.update("68\t1\tbalanced\t1\t1\t80c1ff\t2\t1\t1\tVatra: 68% charging".into());
         let mut updated = false;
         for _ in 0..30 {
             if prop("ToolTip").contains("68% charging") { updated = true; break; }
@@ -652,6 +665,18 @@ mod tests {
         assert_ne!(prop("IconPixmap"), before);
 
         let layout = call(&name, "/MenuBar", "com.canonical.dbusmenu.GetLayout", &["0", "-1", "[]"]);
+        assert!(layout.contains("Quit Vatra") && !layout.contains("Open Vatra"));
+        call(&name, "/MenuBar", "com.canonical.dbusmenu.Event", &["10", "clicked", "<0>", "0"]);
+        assert!(matches!(rx.recv_timeout(WAIT).unwrap(), Action::Quit));
+        worker.update("68\t1\tbalanced\t1\t1\t80c1ff\t2\t1\t0\tVatra: 68% charging".into());
+        let mut open_label = false;
+        for _ in 0..30 {
+            open_label = call(&name, "/MenuBar", "com.canonical.dbusmenu.GetProperty", &["1", "label"])
+                .contains("Open Vatra");
+            if open_label { break; }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(open_label);
         assert!(layout.contains("Power Saver") && layout.contains("Start at login") && layout.contains("Quit Vatra"));
         let login = call(&name, "/MenuBar", "com.canonical.dbusmenu.GetProperty", &["8", "toggle-state"]);
         assert!(login.contains("<1>"));
@@ -679,8 +704,8 @@ mod tests {
         worker.enable();
         assert_eq!(registered_item(&fixture), (name.clone(), path));
         assert!(matches!(rx.recv_timeout(WAIT).unwrap(), Action::SniReady(true)));
-        call(&name, "/MenuBar", "com.canonical.dbusmenu.Event", &["10", "clicked", "<0>", "0"]);
-        assert!(matches!(rx.recv_timeout(WAIT).unwrap(), Action::Quit));
+        call(&name, "/MenuBar", "com.canonical.dbusmenu.Event", &["1", "clicked", "<0>", "0"]);
+        assert!(matches!(rx.recv_timeout(WAIT).unwrap(), Action::Open));
         drop(worker);
     }
 

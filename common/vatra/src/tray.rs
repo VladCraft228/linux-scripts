@@ -166,7 +166,8 @@ impl Tray {
         })
     }
 
-    pub fn update(&mut self, snapshot: &Snapshot, mode: Option<Profile>, ready: bool, message: &str, appearance: Appearance) {
+    pub fn update(&mut self, snapshot: &Snapshot, mode: Option<Profile>, ready: bool, message: &str,
+        appearance: Appearance, window_open: bool) {
         let mut details = Vec::new();
         let mut level = "-".to_owned();
         let mut charging = false;
@@ -179,18 +180,31 @@ impl Tray {
                 details.push(state.clone());
                 charging = state == "Charging";
             }
-            if let Some(hours) = battery.hours_remaining {
-                let minutes = (hours * 60.0).round() as u64;
-                details.push(format!("{}h {:02}m remaining", minutes / 60, minutes % 60));
+            if let Some(watts) = battery.power.filter(|watts| watts.is_finite()) {
+                details.push(format!("{watts:.1} W"));
+            }
+            let estimate = if charging {
+                battery.hours_to_charge.map(|hours| {
+                    let target = if battery.charge_end.is_some_and(|limit| limit < 100.0) {
+                        "to charge limit"
+                    } else { "to full" };
+                    (hours, target)
+                })
+            } else {
+                battery.hours_remaining.map(|hours| (hours, "to empty"))
+            };
+            if let Some((hours, target)) = estimate.filter(|(hours, _)| hours.is_finite()) {
+                let minutes = (hours * 60.0).ceil() as u64;
+                details.push(format!("Estimated: {}h {:02}m {target}", minutes / 60, minutes % 60));
             }
         }
         let mode_id = mode.map(Profile::id).unwrap_or("-");
         let mode_label = mode.map(Profile::name).unwrap_or("No matching preset");
         let battery = if details.is_empty() { "Battery status unavailable".into() } else { details.join(" · ") };
         let message = message.replace(['\t', '\r', '\n'], " ");
-        let update = format!("{level}\t{}\t{mode_id}\t{}\t{}\t{}\t{}\t{}\tVatra · {battery}\\nMode: {mode_label}{}\n",
+        let update = format!("{level}\t{}\t{mode_id}\t{}\t{}\t{}\t{}\t{}\t{}\tVatra · {battery}\\nMode: {mode_label}{}\n",
             u8::from(charging), u8::from(ready), u8::from(autostart_enabled()),
-            appearance.hex(), appearance.percent, appearance.bolt,
+            appearance.hex(), appearance.percent, appearance.bolt, u8::from(window_open),
             if message.is_empty() { String::new() } else { format!("\\n{message}") });
         if update != self.previous {
             self.sni.update(update.clone());

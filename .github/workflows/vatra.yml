@@ -44,6 +44,12 @@ jobs:
         run: |
           cargo test --locked
           python3 -m py_compile packaging/vatra-tlp-helper
+          python3 tests/test_low_battery.py
+          python3 tests/test_wifi.py
+          python3 tests/test_usb.py
+          python3 tests/test_abm.py
+          python3 tests/test_tuning.py
+          python3 tests/test_profile_knobs.py
       - name: Test SNI on an isolated session bus
         run: dbus-run-session -- env VATRA_TEST_SNI=1 cargo test --locked isolated_sni_registration_and_recovery
       - name: Smoke test X11 and Wayland

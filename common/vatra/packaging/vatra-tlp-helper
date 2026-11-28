@@ -1,12 +1,14 @@
 #!/usr/bin/python3 -I
 """Apply reviewed EPP and CPU frequency caps through the TLP 1.8 AC/BAT backend."""
 
+from contextlib import ExitStack, contextmanager
 import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import select
 import stat
 import subprocess
 import sys
@@ -16,6 +18,8 @@ CONFIG_DIR = Path("/etc/tlp.d")
 DROP_IN = CONFIG_DIR / "99-vatra-epp.conf"
 KEYS = {source: f"CPU_ENERGY_PERF_POLICY_ON_{source}" for source in ("AC", "BAT")}
 MAX_KEYS = {source: f"CPU_SCALING_MAX_FREQ_ON_{source}" for source in KEYS}
+GOV_KEYS = {source: f"CPU_SCALING_GOVERNOR_ON_{source}" for source in KEYS}
+BOOST_KEYS = {source: f"CPU_BOOST_ON_{source}" for source in KEYS}
 CAP_PERCENT = {"automatic": 100, "balanced": 80, "performance": 100, "power-saver": 60}
 VALUES = {"performance", "balance_performance", "balance_power", "power"}
 PROFILE_LINE = re.compile(
@@ -28,9 +32,9 @@ UNITS = ("power-profiles-daemon", "tuned", "tuned-ppd", "auto-cpufreq",
          "laptop-mode", "system76-power", "cpupower")
 
 
-def run(binary, *args, check=True, timeout=10):
+def run(binary, *args, check=True, timeout=10, locale="C"):
     return subprocess.run(
-        [binary, *args], cwd="/", env=ENV, text=True, errors="replace",
+        [binary, *args], cwd="/", env={**ENV, "LANG": locale, "LC_ALL": locale}, encoding="utf-8", errors="replace",
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=check, timeout=timeout,
     )
 
@@ -42,7 +46,7 @@ def tlp_stat(flag):
     raise ValueError("tlp-stat was not found in /usr/bin or /usr/sbin.")
 
 
-def verify_manager(source):
+def verify_manager(source, waiting=False):
     for unit in UNITS:
         state = run("/usr/bin/systemctl", "show", "--no-pager",
                     "--property=LoadState", "--property=ActiveState",
@@ -62,9 +66,13 @@ def verify_manager(source):
                   for line in fields.splitlines() if "=" in line
                   for name, value in (line.split("=", 1),))
     expected = "ac" if source == "AC" else "battery"
-    if (fields.get("State") != "enabled" or fields.get("Mode") != expected
-            or fields.get("Power source") != expected):
+    if fields.get("State") != "enabled":
+        raise ValueError("TLP is disabled.")
+    if fields.get("Mode") != expected or fields.get("Power source") != expected:
+        if waiting:
+            return False
         raise ValueError("TLP mode or power source changed. Reopen Profiles.")
+    return True
 
 
 def effective_config():
@@ -87,7 +95,7 @@ def effective_config():
 
 def verify_config_delta(before, after, requested):
     if any(after.get(key, "").strip('"') != value for key, value in requested.items()):
-        raise ValueError("TLP did not select the Vatra EPP override.")
+        raise ValueError("TLP did not select the requested Vatra override.")
     changed = {name for name in before.keys() | after.keys()
                if before.get(name) != after.get(name)}
     if changed - requested.keys():
@@ -135,15 +143,18 @@ def read_override():
         key, _, value = line.partition("=")
         valid_epp = key in KEYS.values() and value in VALUES
         valid_cap = key in MAX_KEYS.values() and re.fullmatch(r"[1-9][0-9]{0,7}", value)
-        if (not valid_epp and not valid_cap) or key in entries:
+        valid_knob = ((key in GOV_KEYS.values() and governor_choice(value))
+                      or (key in BOOST_KEYS.values() and value in ("0", "1")))
+        if not (valid_epp or valid_cap or valid_knob) or key in entries:
             raise ValueError("The existing Vatra override contains unexpected settings.")
         entries[key] = value
     return previous, entries, profiles
 
 
-def store_override(data):
+def store_override(data, path=None):
+    path = DROP_IN if path is None else path
     if data is None:
-        DROP_IN.unlink(missing_ok=True)
+        path.unlink(missing_ok=True)
         return
     fd, name = tempfile.mkstemp(prefix=".vatra-epp-", dir=CONFIG_DIR)
     try:
@@ -152,7 +163,7 @@ def store_override(data):
             handle.flush()
             os.fchmod(handle.fileno(), 0o644)
             os.fsync(handle.fileno())
-        os.replace(name, DROP_IN)
+        os.replace(name, path)
     finally:
         Path(name).unlink(missing_ok=True)
 
@@ -193,6 +204,8 @@ def cpu_ranges(baseline, current, source):
             minimum = max(minimum, *(policy[1] for policy in current.values()))
         minimum = max(minimum, hardware_floor)
         ceiling = configured_max or hardware_ceiling
+        if baseline.get(BOOST_KEYS[target], "").strip('"') == "0" and target == source:
+            ceiling = min(ceiling, hardware_ceiling)
         if not minimum < ceiling <= hardware_ceiling:
             raise ValueError(f"The {target} CPU range does not support a Vatra limit.")
         result[target] = (minimum, ceiling)
@@ -234,7 +247,7 @@ def print_ranges(source):
         print(target, minimum, ceiling, current, *defaults, sep="\t")
 
 
-def prepare(source, requested, battery):
+def prepare(source, requested, battery, knobs=None):
     verify_manager(source)
     before = effective_config()
     current = cpu_state()
@@ -243,17 +256,37 @@ def prepare(source, requested, battery):
         if requested != battery and before.get("TLP_PERSISTENT_DEFAULT", "").strip('"') == "1":
             raise ValueError("Automatic requires TLP to switch profiles when the power source changes.")
         desired = {KEYS["AC"]: requested, KEYS["BAT"]: battery}
-    for target, key in KEYS.items():
-        governor = before.get(f"CPU_SCALING_GOVERNOR_ON_{target}", "").strip('"')
-        if key in desired and governor == "performance" and desired[key] != "performance":
-            raise ValueError(f"The {target} performance governor can override the requested EPP.")
     live_target = desired.get(KEYS[source])
     if any(value not in policy[4] for policy in current.values() for value in desired.values()):
         raise ValueError("Requested EPP is unavailable on one or more CPU policies.")
+
+    knobs = knobs or {}
+    if knobs:
+        if before.get("TLP_PERSISTENT_DEFAULT", "").strip('"') == "1":
+            raise ValueError("Separate governor and Boost settings require TLP to follow the power source.")
+        validate_profile_knobs(knobs)
+    for target, key in KEYS.items():
+        gov_key = GOV_KEYS[target]
+        governor = knobs.get(gov_key, before.get(gov_key, "").strip('"'))
+        if target == source and gov_key not in knobs and not governor:
+            if any(policy[0] == "performance" for policy in current.values()):
+                governor = "performance"
+        preference = desired.get(key) or before.get(key, "").strip('"')
+        if target == source and not preference and all(policy[3] == "performance" for policy in current.values()):
+            preference = "performance"
+        if (key in desired or gov_key in knobs) and governor == "performance" and preference != "performance":
+            raise ValueError(f"{target}: select Performance EPP or a different governor before applying this preset.")
+    desired.update(knobs)
     for field, index in (("MIN", 1), ("MAX", 2)):
         limit = configured_limit(before, f"CPU_SCALING_{field}_FREQ_ON_{source}")
-        if limit is not None and any(policy[index] != limit for policy in current.values()):
-            raise ValueError("Configured frequency limits differ from the live limits.")
+        if limit is not None:
+            for name, policy in current.items():
+                if policy[index] == limit:
+                    continue
+                boost_off = before.get(BOOST_KEYS[source], "").strip('"') == "0"
+                if index == 2 and boost_off and boost_limited_max(name, policy, limit):
+                    continue
+                raise ValueError("Configured frequency limits differ from the live limits.")
 
     return before, current, desired, live_target
 
@@ -296,8 +329,13 @@ def limit_label(value):
     return f"{mhz} MHz"
 
 
-def preview(source, requested, battery, mode, single_mode, caps):
-    before, current, desired, _ = prepare(source, requested, battery)
+def preview(source, requested, battery, mode, single_mode, caps, knobs=None):
+    before, current, desired, _ = prepare(source, requested, battery, knobs)
+    boost_before = profile_boost_snapshot(desired)
+    try:
+        live_boost = profile_boost_value(boost_before or read_boost_snapshot())
+    except (OSError, ValueError):
+        live_boost = "Live unavailable"
     raising = False
     _, entries, profiles = read_override()
     if mode or single_mode in CAP_PERCENT or caps:
@@ -311,10 +349,10 @@ def preview(source, requested, battery, mode, single_mode, caps):
             old = (min(policy[2] for policy in current.values()) if target == source
                    else configured_limit(before, key))
             raising |= old is not None and int(maxima[key]) > old
-    print(plan_token(before, current, desired, mode or single_mode, profiles))
+    print(profile_token(before, current, desired, mode or single_mode, profiles, boost_before))
     print("raise" if raising else "normal")
     for target in KEYS:
-        if KEYS[target] not in desired and MAX_KEYS[target] not in desired:
+        if not any(keys[target] in desired for keys in (KEYS, MAX_KEYS, GOV_KEYS, BOOST_KEYS)):
             continue
         current_epp = before.get(KEYS[target], "").strip('"') or "Unspecified"
         if target == source:
@@ -325,11 +363,22 @@ def preview(source, requested, battery, mode, single_mode, caps):
             configured_max = configured_limit(before, MAX_KEYS[target])
             current_max = limit_label(configured_max) if configured_max else "Default"
         next_max = limit_label(desired[MAX_KEYS[target]]) if MAX_KEYS[target] in desired else current_max
-        print("\t".join([target, current_epp, desired.get(KEYS[target], current_epp), current_max, next_max]))
+        gov = before.get(GOV_KEYS[target], "").strip('"') or "Unspecified"
+        boost = before.get(BOOST_KEYS[target], "").strip('"') or "Unspecified"
+        if target == source:
+            gov = ", ".join(sorted({policy[0] for policy in current.values()}))
+            boost = live_boost
+        row = [target, current_epp, desired.get(KEYS[target], current_epp), current_max, next_max,
+               gov, desired.get(GOV_KEYS[target], ""),
+               boost_label(boost), boost_label(desired.get(BOOST_KEYS[target], ""))]
+        print("\t".join(row))
 
 
-def apply(source, requested, battery, mode, single_mode, caps, expected):
-    before, current, desired, live_target = prepare(source, requested, battery)
+def apply(source, requested, battery, mode, single_mode, caps, expected, knobs=None):
+    before, current, desired, live_target = prepare(source, requested, battery, knobs)
+    boost_before = profile_boost_snapshot(desired)
+    live_governor = desired.get(GOV_KEYS[source])
+    live_boost = desired.get(BOOST_KEYS[source])
     previous, entries, profiles = read_override()
     profile = mode or single_mode
     cap_requested = bool(mode or single_mode in CAP_PERCENT or caps)
@@ -338,7 +387,7 @@ def apply(source, requested, battery, mode, single_mode, caps, expected):
         maxima, _ = calculate_maxima(preview_baseline(before, entries), current, source, mode, single_mode, caps)
         verify_switching(before, maxima)
         proposed.update(maxima)
-    if expected != plan_token(before, current, proposed, profile, profiles):
+    if expected != profile_token(before, current, proposed, profile, profiles, boost_before):
         raise ValueError("The power plan changed. Review it again before applying.")
     wrote_override = False
     started = False
@@ -359,14 +408,16 @@ def apply(source, requested, battery, mode, single_mode, caps, expected):
             maxima, _ = calculate_maxima(baseline, current, source, mode, single_mode, caps)
             desired.update(maxima)
             entries.update(maxima)
-        if expected != plan_token(before, current, desired, profile, profiles):
+        if expected != profile_token(before, current, desired, profile, profiles, boost_before):
             raise ValueError("The power plan changed. Review it again before applying.")
         expected_max = int(desired[MAX_KEYS[source]]) if MAX_KEYS[source] in desired else None
         live_matches = all(
             (live_target is None or policy[3] == live_target)
+            and (live_governor is None or policy[0] == live_governor)
             and (expected_max is None or policy[2] == expected_max)
             for policy in current.values()
         )
+        live_matches &= live_boost is None or profile_boost_value(boost_before) == live_boost
         entries.update({key: value for key, value in desired.items()
                         if before.get(key, "").strip('"') != value})
         selected_sources = KEYS if mode else (source,)
@@ -395,7 +446,7 @@ def apply(source, requested, battery, mode, single_mode, caps, expected):
 
         verify_config_delta(before, effective_config(), desired)
         verify_manager(source)
-        if cpu_state() != current:
+        if cpu_state() != current or profile_boost_snapshot(desired) != boost_before:
             raise ValueError("Live CPU configuration changed during preparation.")
         if not live_matches:
             started = True
@@ -403,10 +454,12 @@ def apply(source, requested, battery, mode, single_mode, caps, expected):
         verify_manager(source)
         after = cpu_state()
         if after.keys() != current.keys() or any(
-            policy[:2] != current[name][:2] or policy[3] != (live_target or current[name][3])
-            or policy[2] != (current[name][2] if expected_max is None else expected_max)
+            policy[0] != (live_governor or current[name][0])
+            or policy[1] != current[name][1] or policy[3] != (live_target or current[name][3])
+            or not profile_max_matches(name, policy, expected_max or current[name][2],
+                                       live_boost or before.get(BOOST_KEYS[source], "").strip('"'))
             for name, policy in after.items()
-        ):
+        ) or (live_boost is not None and profile_boost_value(profile_boost_snapshot(desired)) != live_boost):
             raise ValueError("Live CPU settings did not match the requested mode.")
         verify_config_delta(before, effective_config(), desired)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
@@ -416,10 +469,20 @@ def apply(source, requested, battery, mode, single_mode, caps, expected):
             if started:
                 run("/usr/sbin/tlp", "start", timeout=60)
                 verify_manager(source)
+                if live_boost is not None:
+                    for path, value, _ in boost_before:
+                        knob = Path(path)
+                        if knob.read_text().strip() != value:
+                            knob.write_text(value)
+                if live_governor is not None:
+                    for name, policy in current.items():
+                        knob = CPUS / name / "scaling_governor"
+                        if knob.read_text().strip() != policy[0]:
+                            knob.write_text(policy[0])
                 restored = cpu_state()
                 # TLP may leave the live maximum untouched when the restored
                 # config had no explicit maximum for this power source.
-                if expected_max is not None and configured_limit(before, MAX_KEYS[source]) is None:
+                if live_boost is not None or (expected_max is not None and configured_limit(before, MAX_KEYS[source]) is None):
                     if restored.keys() != current.keys() or any(
                         policy[:2] != current[name][:2] for name, policy in restored.items()
                     ):
@@ -427,16 +490,868 @@ def apply(source, requested, battery, mode, single_mode, caps, expected):
                     for name, policy in restored.items():
                         if policy[2] != current[name][2]:
                             (CPUS / name / "scaling_max_freq").write_text(str(current[name][2]))
-                if cpu_state() != current:
+                if live_governor is not None:
+                    for name, policy in current.items():
+                        knob = CPUS / name / "energy_performance_preference"
+                        if knob.read_text().strip() != policy[3]:
+                            knob.write_text(policy[3])
+                if cpu_state() != current or profile_boost_snapshot(desired) != boost_before:
                     raise ValueError("Live CPU settings differ from those before Apply.")
         except (OSError, ValueError, subprocess.SubprocessError) as rollback_error:
             raise ValueError("Apply failed; verify CPU settings because rollback could not be confirmed.") from rollback_error
         raise ValueError(f"Apply failed. {short_error(error)}") from error
     if expected_max is not None:
-        return f"Applied {source} CPU settings. Maximum: {limit_label(expected_max)}."
+        ceiling = min(policy[2] for policy in after.values())
+        return f"Applied {source} CPU settings. Live maximum: {limit_label(ceiling)}."
     if battery is not None:
         return f"Saved AC: {requested} / BAT: {battery}. CPU limits verified."
     return f"Applied {requested} to {source}; CPU limits verified."
+
+
+TLP_LOCK = Path("/run/vatra-tlp.lock")
+LOW_BATTERY_WATCH_LOCK = Path("/run/vatra-low-battery.lock")
+LOW_BATTERY_RUNTIME = Path("/run/vatra-low-battery.conf")
+LOW_BATTERY_LINK = CONFIG_DIR / "99-vatra-low-battery.conf"
+POWER_SUPPLIES = Path("/sys/class/power_supply")
+LOW_BATTERY_THRESHOLDS = (10, 15, 20, 25, 30)
+
+
+def battery_status():
+    batteries = []
+    adapters = []
+    for supply in POWER_SUPPLIES.iterdir():
+        def attr(name):
+            try:
+                return (supply / name).read_text().strip()
+            except FileNotFoundError:
+                return None
+
+        kind, scope = attr("type"), attr("scope")
+        if scope == "Device":
+            continue
+        if kind == "Battery" and attr("present") != "0":
+            batteries.append(attr("capacity"))
+        if kind in ("Mains", "Wireless") or (kind and kind.startswith("USB") and scope == "System"):
+            adapters.append(attr("online"))
+    source = ("AC" if "1" in adapters else "BAT"
+              if adapters and all(value == "0" for value in adapters) else None)
+    capacity = batteries[0] if len(batteries) == 1 else None
+    percent = int(capacity) if capacity and re.fullmatch(r"[0-9]{1,3}", capacity) else None
+    return source, percent if percent is not None and percent <= 100 else None
+
+
+def low_battery_target(source, percent, threshold, active):
+    if source == "AC":
+        return False
+    if source != "BAT" or percent is None:
+        return active
+    return percent < threshold + 5 if active else percent <= threshold
+
+
+def check_low_battery_config(before):
+    if before.get("TLP_PERSISTENT_DEFAULT", "").strip('"') == "1":
+        raise ValueError("Low-battery Power Saver requires TLP to follow the power source.")
+    # A TLP start only reliably reverts the live maximum if it has a saved
+    # maximum to apply. The regular Vatra presets write one for both sources.
+    if any(configured_limit(before, key) is None for key in MAX_KEYS.values()):
+        raise ValueError("Apply a regular Vatra power mode first to save AC and battery CPU limits.")
+    if any(before.get(key, "").strip('"') not in VALUES for key in KEYS.values()):
+        raise ValueError("Low-battery protection requires a saved EPP for AC and battery.")
+
+
+def low_battery_settings(before, current, entries):
+    check_low_battery_config(before)
+    if len({policy[2] for policy in current.values()}) != 1:
+        raise ValueError("Low-battery mode requires the same current maximum across CPU policies.")
+    minimum, ceiling = cpu_ranges(preview_baseline(before, entries), current, "BAT")["BAT"]
+    cap = min(preset_cap(minimum, ceiling, "power-saver"), *(policy[2] for policy in current.values()))
+    if cap <= minimum:
+        raise ValueError("There is no safe lower CPU maximum for this battery mode.")
+    for epp in ("power", "balance_power"):
+        if all(epp in policy[4] for policy in current.values()):
+            return {KEYS["BAT"]: epp, MAX_KEYS["BAT"]: str(cap)}
+    raise ValueError("No power-saving EPP is supported on all CPU policies.")
+
+
+def remove_low_battery_override():
+    try:
+        metadata = LOW_BATTERY_LINK.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        if (not stat.S_ISLNK(metadata.st_mode) or metadata.st_uid != os.geteuid()
+                or os.readlink(LOW_BATTERY_LINK) != str(LOW_BATTERY_RUNTIME)):
+            raise ValueError("The low-battery TLP override path is occupied.")
+        LOW_BATTERY_LINK.unlink()
+    LOW_BATTERY_RUNTIME.unlink(missing_ok=True)
+
+
+def restore_low_battery(source):
+    remove_low_battery_override()
+    if source is None:
+        raise ValueError("Power source unconfirmed. Run tlp start to restore live CPU settings.")
+    verify_manager(source)
+    run("/usr/sbin/tlp", "start", timeout=60)
+    after = effective_config()
+    target_max = configured_limit(after, MAX_KEYS[source])
+    target_epp = after.get(KEYS[source], "").strip('"')
+    boost = after.get(BOOST_KEYS[source], "").strip('"')
+    if not target_max or target_epp not in VALUES or any(
+        not profile_max_matches(name, policy, target_max, boost) or policy[3] != target_epp
+        for name, policy in cpu_state().items()
+    ):
+        raise ValueError("Saved TLP settings were restored; live CPU settings could not be verified.")
+
+
+def enable_low_battery():
+    before, current, _, _ = prepare("BAT", "keep", None)
+    _, entries, _ = read_override()
+    desired = low_battery_settings(before, current, entries)
+    prepare("BAT", desired[KEYS["BAT"]], None)
+    if any(p[0] == "performance" for p in current.values()):
+        raise ValueError("A performance governor is active and can override the power-saving EPP.")
+    if all(p[2] == int(desired[MAX_KEYS["BAT"]]) and p[3] == desired[KEYS["BAT"]]
+           for p in current.values()):
+        return False
+    data = "".join(f"{key}={value}\n" for key, value in desired.items())
+    started = False
+    try:
+        with LOW_BATTERY_RUNTIME.open("x") as handle:
+            handle.write(data)
+            os.fchmod(handle.fileno(), 0o644)
+        LOW_BATTERY_LINK.symlink_to(LOW_BATTERY_RUNTIME)
+        verify_config_delta(before, effective_config(), desired)
+        verify_manager("BAT")
+        if cpu_state() != current:
+            raise ValueError("Live CPU configuration changed during low-battery preparation.")
+        started = True
+        run("/usr/sbin/tlp", "start", timeout=60)
+        verify_manager("BAT")
+        after = cpu_state()
+        if after.keys() != current.keys() or any(
+            p[:2] != current[name][:2] or p[2] != int(desired[MAX_KEYS["BAT"]])
+            or p[3] != desired[KEYS["BAT"]] for name, p in after.items()
+        ):
+            raise ValueError("Live CPU settings did not match the low-battery mode.")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        if started:
+            restore_low_battery(battery_status()[0])
+        else:
+            remove_low_battery_override()
+        raise
+    return True
+
+
+def watch_low_battery(threshold):
+    with tlp_lock(LOW_BATTERY_WATCH_LOCK):
+        monitor_low_battery(threshold)
+
+
+def monitor_low_battery(threshold):
+    with tlp_lock(TLP_LOCK):
+        source, percent = battery_status()
+        if source is None or percent is None:
+            raise ValueError("Low-battery Power Saver requires a detectable adapter and one system battery.")
+        verify_manager(source)
+        if LOW_BATTERY_LINK.is_symlink() and LOW_BATTERY_RUNTIME.exists():
+            restore_low_battery(source)
+        else:
+            remove_low_battery_override()
+        check_low_battery_config(effective_config())
+    active = changed = False
+    print("ready", flush=True)
+    with ExitStack() as protection_lock:
+        try:
+            while not select.select([sys.stdin], [], [], 2 if active else 5)[0]:
+                source, percent = battery_status()
+                desired = low_battery_target(source, percent, threshold, active)
+                if desired == active:
+                    continue
+                if desired:
+                    try:
+                        protection_lock.enter_context(tlp_lock(TLP_LOCK))
+                    except BlockingIOError:
+                        # A manual apply won the lock. Re-read the power status
+                        # and the latest saved profile before the next attempt.
+                        continue
+                    source, percent = battery_status()
+                    if (not low_battery_target(source, percent, threshold, active)
+                            or not verify_manager(source, waiting=True)):
+                        protection_lock.close()
+                        continue
+                    changed = enable_low_battery()
+                else:
+                    if not verify_manager(source, waiting=True):
+                        continue
+                    if changed:
+                        restore_low_battery(source)
+                        changed = False
+                    protection_lock.close()
+                active = desired
+                print("active" if active else "restored", flush=True)
+        finally:
+            if changed:
+                restore_low_battery(battery_status()[0])
+
+
+WIFI_KEYS = {source: f"WIFI_PWR_ON_{source}" for source in KEYS}
+WIFI_OVERRIDE = CONFIG_DIR / "99-vatra-wifi.conf"
+NET = Path("/sys/class/net")
+WIFI_VALUES = ("on", "off")
+
+
+def wifi_live():
+    iw = next((str(path) for path in (Path("/usr/sbin/iw"), Path("/usr/bin/iw"))
+               if path.is_file() and os.access(path, os.X_OK)), None)
+    if iw is None:
+        raise ValueError("Install iw to check Wi-Fi power saving.")
+    readings = {}
+    for entry in sorted(NET.glob("*/uevent")):
+        if "DEVTYPE=wlan" not in entry.read_text().splitlines():
+            continue
+        interface = entry.parent.name
+        result = run(iw, "dev", interface, "get", "power_save", check=False)
+        match = re.fullmatch(r"Power save: (on|off)", result.stdout.strip())
+        if result.returncode or match is None:
+            raise ValueError(f"{interface}: the Wi-Fi driver did not expose power saving.")
+        readings[interface] = match[1]
+    if not readings:
+        raise ValueError("No Wi-Fi interface was detected.")
+    return iw, readings
+
+
+def verify_network_manager():
+    result = run("/usr/bin/systemctl", "show", "--no-pager", "--property=LoadState",
+                 "--property=ActiveState", "NetworkManager.service", check=False)
+    state = result.stdout.splitlines()
+    if "LoadState=not-found" in state or "ActiveState=inactive" in state:
+        return
+    if "ActiveState=active" not in state:
+        raise ValueError("NetworkManager status could not be verified.")
+    active = run("/usr/bin/nmcli", "-t", "-f", "UUID,TYPE",
+                 "connection", "show", "--active").stdout
+    for line in active.splitlines():
+        uuid, sep, kind = line.partition(":")
+        if not sep:
+            raise ValueError("NetworkManager connection list could not be read.")
+        if kind not in ("wifi", "802-11-wireless"):
+            continue
+        value = run("/usr/bin/nmcli", "-g", "802-11-wireless.powersave",
+                    "connection", "show", "uuid", uuid).stdout.strip().split(maxsplit=1)
+        if value[:1] not in (["1"], ["ignore"]):
+            name = run("/usr/bin/nmcli", "-e", "no", "-g", "connection.id",
+                       "connection", "show", "uuid", uuid, locale="C.UTF-8").stdout.strip()
+            name = " ".join(name.split())[:60] or uuid
+            raise ValueError(f"Active NetworkManager profile “{name}” can override TLP. Set Wi-Fi power saving to Ignore.")
+
+
+def wifi_value(config, source):
+    value = config.get(WIFI_KEYS[source], "").strip('"')
+    if value in ("on", "Y", "2", "3", "4", "5", "6"):
+        return "on"
+    if value in ("off", "N", "0", "1"):
+        return "off"
+    return "unset"
+
+
+def wifi_status():
+    config = effective_config()
+    _, live = wifi_live()
+    reason = ""
+    try:
+        source = battery_status()[0]
+        if source is None:
+            raise ValueError("Power source could not be confirmed.")
+        verify_wifi_manager(source, config)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        reason = short_error(error)
+    print(wifi_value(config, "AC"), wifi_value(config, "BAT"),
+          " · ".join(f"{name}: {value}" for name, value in live.items()), reason, sep="\t")
+
+
+def verify_wifi_manager(source, config):
+    verify_manager(source)
+    if config.get("TLP_PERSISTENT_DEFAULT", "").strip('"') == "1":
+        raise ValueError("Separate Wi-Fi settings require TLP to follow the power source.")
+    verify_network_manager()
+
+
+def wifi_plan(target, requested):
+    source = battery_status()[0]
+    if source is None:
+        raise ValueError("Power source could not be confirmed.")
+    config = effective_config()
+    verify_wifi_manager(source, config)
+    iw, live = wifi_live()
+    try:
+        metadata = WIFI_OVERRIDE.lstat()
+    except FileNotFoundError:
+        previous, values = None, {}
+    else:
+        if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != 0
+                or metadata.st_mode & 0o022 or metadata.st_size > 512):
+            raise ValueError("The Vatra Wi-Fi configuration has unexpected permissions.")
+        previous = WIFI_OVERRIDE.read_bytes()
+        values = {}
+        for line in previous.decode("ascii").splitlines():
+            if line == "# Managed by Vatra":
+                continue
+            key, _, value = line.partition("=")
+            if key not in WIFI_KEYS.values() or value not in WIFI_VALUES or key in values:
+                raise ValueError("The Vatra Wi-Fi configuration contains unexpected values.")
+            values[key] = value
+    token = plan_token(config, live, {target: requested}, source,
+                       None if previous is None else previous.hex())
+    return source, config, iw, live, previous, values, token
+
+
+def edit_wifi(target, requested, expected):
+    source, before, iw, live, previous, values, token = wifi_plan(target, requested)
+    current = wifi_value(before, target)
+    if expected is None:
+        print(token)
+        print("normal")
+        print(target, current, requested, "", "", sep="\t")
+        return
+    if expected != token:
+        raise ValueError("Wi-Fi configuration changed. Review the setting again.")
+    if current == requested and (source != target or all(value == requested for value in live.values())):
+        print("This Wi-Fi setting is already configured.")
+        return
+    key = WIFI_KEYS[target]
+    values[key] = requested
+    data = ("# Managed by Vatra\n" +
+            "".join(f"{key}={value}\n" for key, value in sorted(values.items()))).encode("ascii")
+    touched = []
+    try:
+        store_override(data, WIFI_OVERRIDE)
+        verify_config_delta(before, effective_config(), {key: requested})
+        verify_wifi_manager(source, before)
+        if battery_status()[0] != source or wifi_live()[1] != live:
+            raise ValueError("Power source or Wi-Fi adapters changed during preparation.")
+        if source == target:
+            for interface, old in live.items():
+                if old != requested:
+                    touched.append(interface)
+                    run(iw, "dev", interface, "set", "power_save", requested)
+            if battery_status()[0] != source or wifi_live()[1] != dict.fromkeys(live, requested):
+                raise ValueError("The requested live Wi-Fi setting could not be verified.")
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        store_override(previous, WIFI_OVERRIDE)
+        if touched and battery_status()[0] != source:
+            raise ValueError(f"{short_error(error)} Saved Wi-Fi settings restored after the power source changed.") from error
+        try:
+            for interface in touched:
+                run(iw, "dev", interface, "set", "power_save", live[interface])
+            if touched and wifi_live()[1] != live:
+                raise ValueError("Live Wi-Fi rollback could not be verified.")
+        except (OSError, ValueError, subprocess.SubprocessError) as rollback:
+            raise ValueError(f"{short_error(error)} Saved Wi-Fi settings restored. {short_error(rollback)}") from error
+        raise
+    print("Wi-Fi power saving applied and verified." if source == target
+          else "Wi-Fi setting saved for the next power-source change.")
+
+
+USB_KEY = "USB_AUTOSUSPEND"
+USB_OVERRIDE = CONFIG_DIR / "99-vatra-usb.conf"
+USB_DEVICES = Path("/sys/bus/usb/devices")
+
+
+def usb_devices():
+    devices = {}
+    for device in sorted(USB_DEVICES.iterdir()):
+        if ":" in device.name or device.name.startswith("usb"):
+            continue
+        try:
+            control = (device / "power/control").read_text().strip()
+            ident = ":".join((device / name).read_text().strip() for name in ("idVendor", "idProduct"))
+        except FileNotFoundError:
+            continue
+        if control in ("auto", "on") and re.fullmatch(r"[a-f0-9]{4}:[a-f0-9]{4}", ident):
+            try:
+                product = " ".join((device / "product").read_text(errors="replace").split())[:42]
+            except FileNotFoundError:
+                product = ""
+            devices[device.name] = (ident, product, control)
+    return devices
+
+
+def usb_status():
+    config = effective_config()
+    source = battery_status()[0]
+    reason = ""
+    try:
+        if source is None:
+            raise ValueError("Power source could not be confirmed.")
+        verify_manager(source)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        reason = short_error(error)
+    print(config.get(USB_KEY, "").strip('"'), reason, sep="\t")
+    for ident, product, control in usb_devices().values():
+        print(ident, product, control, sep="\t")
+
+
+def edit_usb(requested, expected):
+    source = battery_status()[0]
+    if source is None:
+        raise ValueError("Power source could not be confirmed.")
+    verify_manager(source)
+    config = effective_config()
+    before = config.get(USB_KEY, "").strip('"')
+    try:
+        metadata = USB_OVERRIDE.lstat()
+    except FileNotFoundError:
+        previous = None
+    else:
+        if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != 0
+                or metadata.st_mode & 0o022 or metadata.st_size > 128):
+            raise ValueError("The Vatra USB configuration has unexpected permissions.")
+        previous = USB_OVERRIDE.read_bytes()
+        if not re.fullmatch(rb"# Managed by Vatra\nUSB_AUTOSUSPEND=[01]\n", previous):
+            raise ValueError("The Vatra USB configuration contains unexpected values.")
+    token = plan_token(config, {}, {USB_KEY: requested}, None,
+                       None if previous is None else previous.hex())
+    if expected is None:
+        show = {"0": "Off", "1": "On"}.get
+        print(token)
+        print("normal")
+        print("USB", show(before, "Unset"), show(requested), "", "", sep="\t")
+        return
+    if expected != token:
+        raise ValueError("USB configuration changed. Review the setting again.")
+    if before == requested:
+        print("This USB autosuspend policy is already configured.")
+        return
+    try:
+        store_override(f"# Managed by Vatra\n{USB_KEY}={requested}\n".encode("ascii"), USB_OVERRIDE)
+        verify_config_delta(config, effective_config(), {USB_KEY: requested})
+    except (OSError, ValueError, subprocess.SubprocessError):
+        store_override(previous, USB_OVERRIDE)
+        raise
+    print("USB policy saved. Restart for consistent behavior across connected devices.")
+
+
+ABM_KEYS = {source: f"AMDGPU_ABM_LEVEL_ON_{source}" for source in KEYS}
+ABM_LEVELS = ("0", "1", "2", "3", "4")
+ABM_OVERRIDE = CONFIG_DIR / "99-vatra-abm.conf"
+DRM = Path("/sys/class/drm")
+
+
+def abm_panel():
+    panels = []
+    for card in sorted(DRM.glob("card[0-9]")):
+        driver = (card / "device/driver").resolve(strict=False)
+        if driver.name != "amdgpu":
+            continue
+        for connector in sorted(card.glob(f"{card.name}-eDP-*")):
+            level = connector / "amdgpu/panel_power_savings"
+            if level.is_file():
+                panels.append(level)
+    if not panels:
+        raise ValueError("The AMD driver does not expose ABM for an internal display.")
+    if len(panels) != 1:
+        raise ValueError("Vatra cannot confirm which of multiple ABM panels TLP controls.")
+    panel = panels[0]
+    value = panel.read_text().strip()
+    if value not in ABM_LEVELS:
+        raise ValueError("The current ABM level could not be read.")
+    return panel, value
+
+
+def abm_source(config):
+    source = battery_status()[0]
+    if source is None:
+        raise ValueError("Power source could not be confirmed.")
+    verify_manager(source)
+    if config.get("TLP_PERSISTENT_DEFAULT", "").strip('"') == "1":
+        raise ValueError("Separate ABM levels require TLP to follow the power source.")
+    return source
+
+
+def abm_status():
+    panel, live = abm_panel()
+    config = effective_config()
+    reason = ""
+    try:
+        abm_source(config)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        reason = short_error(error)
+    ac, bat = [config.get(key, "").strip('"') for key in ABM_KEYS.values()]
+    print(ac, bat, live, panel.parents[1].name, reason, sep="\t")
+
+
+def read_abm_override():
+    try:
+        metadata = ABM_OVERRIDE.lstat()
+    except FileNotFoundError:
+        return None, {}
+    if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != 0
+            or metadata.st_mode & 0o022 or metadata.st_size > 256):
+        raise ValueError("The Vatra ABM configuration has unexpected permissions.")
+    previous = ABM_OVERRIDE.read_bytes()
+    values = {}
+    for line in previous.decode("ascii").splitlines():
+        if line == "# Managed by Vatra":
+            continue
+        key, _, level = line.partition("=")
+        if key not in ABM_KEYS.values() or level not in ABM_LEVELS or key in values:
+            raise ValueError("The Vatra ABM configuration contains unexpected values.")
+        values[key] = level
+    return previous, values
+
+
+def edit_abm(target, requested, expected):
+    config = effective_config()
+    source = abm_source(config)
+    panel, live = abm_panel()
+    previous, values = read_abm_override()
+    key = ABM_KEYS[target]
+    old = config.get(key, "").strip('"')
+    token = plan_token(config, {str(panel): live}, {key: requested}, source,
+                       None if previous is None else previous.hex())
+    if expected is None:
+        print(token)
+        print("normal")
+        current_live, next_live = (live, requested) if source == target else ("", "")
+        print(target, old if old in ABM_LEVELS else "Unset", requested, current_live, next_live, sep="\t")
+        return
+    if expected != token:
+        raise ValueError("The ABM configuration changed. Review the setting again.")
+    if old == requested and (source != target or live == requested):
+        print("This ABM level is already configured.")
+        return
+    values[key] = requested
+    data = ("# Managed by Vatra\n" + "".join(
+        f"{key}={level}\n" for key, level in sorted(values.items()))).encode("ascii")
+    touched = False
+    try:
+        store_override(data, ABM_OVERRIDE)
+        effective = effective_config()
+        verify_config_delta(config, effective, {key: requested})
+        if abm_source(effective) != source or abm_panel() != (panel, live):
+            raise ValueError("The power source or display changed during preparation.")
+        if source == target and live != requested:
+            touched = True
+            panel.write_text(requested)
+            if abm_panel() != (panel, requested) or battery_status()[0] != source:
+                raise ValueError("The new ABM level could not be verified.")
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        store_override(previous, ABM_OVERRIDE)
+        if touched:
+            try:
+                if battery_status()[0] != source or abm_panel()[0] != panel:
+                    raise ValueError("Power source or display changed; live rollback skipped.")
+                panel.write_text(live)
+                if abm_panel() != (panel, live):
+                    raise ValueError("Previous live ABM level could not be verified.")
+            except (OSError, ValueError, subprocess.SubprocessError) as rollback:
+                raise ValueError(f"{short_error(error)} Saved ABM configuration restored. {short_error(rollback)}") from error
+        raise
+    print("ABM level applied and verified." if source == target
+          else "ABM level saved for the next power-source change.")
+
+
+CPU_ROOT = CPUS.parent
+CHARGE_NAMES = ("charge_control_start_threshold", "charge_control_end_threshold")
+TUNING_KINDS = ("boost", "governor", "charge")
+
+
+def readable_value(path, allowed):
+    text = path.read_text().strip()
+    if not allowed(text):
+        raise ValueError(f"{path.name} did not report a supported value.")
+    return text
+
+
+def tuning_source():
+    source = battery_status()[0]
+    if source is None:
+        raise ValueError("Power source could not be confirmed.")
+    verify_manager(source)
+    if LOW_BATTERY_LINK.is_symlink() and LOW_BATTERY_RUNTIME.exists():
+        raise ValueError("Temporary low-battery protection is active.")
+    return source
+
+
+def policy_paths():
+    policies = sorted(CPUS.glob("policy[0-9]*"))
+    if not policies:
+        raise ValueError("No CPU frequency policies are exposed by the kernel.")
+    return policies
+
+
+def governor_choice(text):
+    return bool(re.fullmatch(r"[a-z][a-z0-9_-]{0,29}", text))
+
+
+def governor_options(policies):
+    return sorted(set.intersection(*(
+        set((policy / "scaling_available_governors").read_text().split())
+        for policy in policies
+    )).intersection({"performance", "powersave", "ondemand", "conservative",
+                     "schedutil", "userspace"}))
+
+
+def boost_controls(policies):
+    intel = CPU_ROOT / "intel_pstate/no_turbo"
+    if (intel.is_file() and all(
+        (policy / "scaling_driver").read_text().strip() in ("intel_pstate", "intel_cpufreq")
+        for policy in policies
+    )):
+        return [intel], True
+    global_boost = CPUS / "boost"
+    if global_boost.is_file():
+        return [global_boost], False
+    per_policy = [policy / "boost" for policy in policies]
+    if all(path.is_file() for path in per_policy):
+        return per_policy, False
+    raise ValueError("The CPU driver does not expose a boost control for all policies.")
+
+
+def validate_profile_knobs(knobs):
+    policies = policy_paths()
+    if any(key in GOV_KEYS.values() for key in knobs):
+        allowed = governor_options(policies)
+        if any(value not in allowed for key, value in knobs.items() if key in GOV_KEYS.values()):
+            raise ValueError("The selected governor is not supported across all CPU policies.")
+    if any(key in BOOST_KEYS.values() for key in knobs):
+        paths, _ = boost_controls(policies)
+        if paths[0].parent not in (CPUS, CPU_ROOT / "intel_pstate"):
+            raise ValueError("TLP 1.8 cannot apply this driver's per-policy Boost control on AC/BAT changes.")
+
+
+def profile_boost_snapshot(desired):
+    if not any(key in desired for key in BOOST_KEYS.values()):
+        return []
+    return read_boost_snapshot()
+
+
+def read_boost_snapshot():
+    paths, inverted = boost_controls(policy_paths())
+    return [(str(path), readable_value(path, lambda value: value in ("0", "1")), inverted) for path in paths]
+
+
+def profile_boost_value(snapshot):
+    values = {str(int(value) ^ int(inverted)) for _, value, inverted in snapshot}
+    return next(iter(values)) if len(values) == 1 else "Mixed"
+
+
+def boost_label(value):
+    return {"0": "Off", "1": "On"}.get(value, value)
+
+
+def profile_token(before, current, desired, profile, profiles, boost):
+    return plan_token(before, [current, boost], desired, profile, profiles)
+
+
+def boost_limited_max(name, policy, requested):
+    return policy[1] < policy[2] < requested and policy[2] == int(
+        (CPUS / name / "cpuinfo_max_freq").read_text())
+
+
+def profile_max_matches(name, policy, requested, boost):
+    return policy[2] == requested or (boost == "0" and boost_limited_max(name, policy, requested))
+
+
+def cpu_tuning_state(kind):
+    policies = policy_paths()
+    if kind == "governor":
+        paths, inverted = [policy / "scaling_governor" for policy in policies], False
+        choices = governor_options(policies)
+        values = {path: readable_value(path, governor_choice) for path in paths}
+    else:
+        paths, inverted = boost_controls(policies)
+        choices = ["0", "1"]
+        values = {path: readable_value(path, lambda text: text in choices) for path in paths}
+    if not all(path.stat().st_mode & stat.S_IWUSR for path in paths):
+        raise ValueError("The CPU driver exposes a read-only control.")
+    # Keep the existing frequency bounds and EPP independent of this adjustment.
+    protected = {}
+    for policy in policies:
+        for name in ("scaling_min_freq", "scaling_max_freq", "energy_performance_preference"):
+            path = policy / name
+            if path.is_file():
+                protected[path] = path.read_text().strip()
+    return values, choices, inverted, protected
+
+
+def charge_tuning_state():
+    batteries = []
+    for supply in POWER_SUPPLIES.iterdir():
+        try:
+            if (supply / "type").read_text().strip() != "Battery":
+                continue
+            scope = supply / "scope"
+            if scope.is_file() and scope.read_text().strip() == "Device":
+                continue
+            present = supply / "present"
+            if not present.is_file() or present.read_text().strip() == "1":
+                batteries.append(supply)
+        except FileNotFoundError:
+            continue
+    if len(batteries) != 1:
+        raise ValueError("Charge controls require one detectable system battery.")
+    battery = batteries[0]
+    paths = tuple(battery / name for name in CHARGE_NAMES)
+    values, fixed = {}, {}
+    for path in paths:
+        if path.is_file():
+            value = readable_value(path, lambda text: bool(re.fullmatch(r"[0-9]{1,3}", text))
+                                   and int(text) <= 100)
+            value = str(int(value))
+            (values if path.stat().st_mode & stat.S_IWUSR else fixed)[path] = value
+    if not values:
+        raise ValueError(f"{battery.name}: the driver exposes no writable charge thresholds.")
+    return paths, values, fixed
+
+
+def charge_owner_clear():
+    config = effective_config()
+    if any(re.fullmatch(r"(START|STOP)_CHARGE_THRESH_BAT[01]", key)
+           and value.strip('"') not in ("", "0") for key, value in config.items()):
+        raise ValueError("TLP already manages charge thresholds. Change its configured battery policy first.")
+
+
+def status_line(kind):
+    values, details = ["-", "-"], ""
+    try:
+        if kind == "charge":
+            paths, policy, _ = charge_tuning_state()
+            values = [policy.get(path, "-") for path in paths]
+            details = paths[0].parent.name
+            charge_owner_clear()
+        else:
+            policy, choices, inverted, _ = cpu_tuning_state(kind)
+            live = sorted({str(int(value) ^ int(inverted)) if kind == "boost" else value
+                           for value in policy.values()})
+            values = [live[0] if len(live) == 1 else "mixed", ",".join(choices)]
+            details = "per-policy" if kind == "boost" and next(iter(policy)).parent not in (
+                CPUS, CPU_ROOT / "intel_pstate") else ""
+        tuning_source()
+        return [kind, *values, details, ""]
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        return [kind, *values, details, short_error(error)]
+
+
+def tuning_status(page):
+    for kind in (("charge",) if page == "battery" else ("boost", "governor")):
+        print(*status_line(kind), sep="\t")
+
+
+def ordered_thresholds(paths, existing, desired):
+    start, end = paths
+    if start not in desired or end not in desired:
+        return list(desired)
+    # Lower start before lowering stop, or raise stop before raising start.
+    return [end, start] if int(desired[start]) >= int(existing[end]) else [start, end]
+
+
+def format_thresholds(paths, settings):
+    return [f"{settings[path]}%" if path in settings else "Unavailable" for path in paths]
+
+
+def edit_tuning(kind, requested, expected):
+    source = tuning_source()
+    boost_ceiling = None
+    if kind == "charge":
+        charge_owner_clear()
+        paths, existing, fixed = charge_tuning_state()
+        desired = {path: value for path, value in zip(paths, requested.split(":")) if value != "-"}
+        if desired.keys() != existing.keys():
+            raise ValueError("The available charge controls changed. Refresh the battery tab.")
+        final = desired | fixed
+        if len(final) == 2 and int(final[paths[0]]) >= int(final[paths[1]]):
+            raise ValueError("Start threshold must be lower than stop threshold.")
+        protected = fixed
+        old_start, old_end = format_thresholds(paths, existing)
+        next_start, next_end = format_thresholds(paths, desired)
+        row = ("CHARGE", old_start, next_start, old_end, next_end)
+    else:
+        existing, choices, inverted, protected = cpu_tuning_state(kind)
+        if kind == "boost":
+            boost_ceiling = configured_limit(effective_config(), MAX_KEYS[source])
+        if requested not in choices:
+            raise ValueError("This setting is unsupported on one or more CPU policies.")
+        if kind == "governor" and requested == "performance" and any(
+                path.name == "energy_performance_preference" and value != "performance"
+                for path, value in protected.items()
+        ):
+            raise ValueError("The performance governor may force EPP to performance. Set EPP to performance first.")
+        raw = str(int(requested) ^ int(inverted)) if kind == "boost" else requested
+        desired = dict.fromkeys(existing, raw)
+        show = lambda value: ("On" if int(value) ^ int(inverted) else "Off") if kind == "boost" else value
+        old = ", ".join(sorted({show(value) for value in existing.values()}))
+        row = (source, old, show(raw), "", "")
+    token = plan_token({str(path): value for path, value in protected.items()},
+                       {str(path): value for path, value in existing.items()},
+                       {str(path): value for path, value in desired.items()}, kind, [source, boost_ceiling])
+    if expected is None:
+        print(token)
+        print("normal")
+        print(*row, sep="\t")
+        return
+    if expected != token:
+        raise ValueError("The live setting or power source changed. Review it again.")
+    if existing == desired:
+        print("The requested setting is already active.")
+        return
+
+    order = ordered_thresholds(paths, existing, desired) if kind == "charge" else list(desired)
+    previous = dict(existing)
+    touched = []
+    lowered = False
+    try:
+        for path in order:
+            if existing[path] != desired[path]:
+                touched.append(path)
+                path.write_text(desired[path])
+        if any(path.read_text().strip() != value for path, value in desired.items()):
+            raise ValueError("The driver rejected or adjusted the requested setting.")
+        for path, value in protected.items():
+            actual = path.read_text().strip()
+            if actual == value:
+                continue
+            if (kind == "boost" and path.name == "scaling_max_freq"
+                    and actual.isdecimal() and value.isdecimal()):
+                minimum = int(protected.get(path.with_name("scaling_min_freq"), "0"))
+                current, previous_max = int(actual), int(value)
+                if requested == "0" and minimum < current < previous_max:
+                    lowered = True
+                    continue
+                if requested == "1" and current > previous_max:
+                    allowed = min(current, boost_ceiling or previous_max)
+                    if allowed > minimum:
+                        if allowed != current:
+                            path.write_text(str(allowed))
+                        if path.read_text().strip() == str(allowed):
+                            continue
+            if kind == "charge":
+                raise ValueError("A read-only threshold changed during application.")
+            raise ValueError("The driver changed EPP or CPU frequency limits. Use the existing CPU controls to adjust them first.")
+        if battery_status()[0] != source:
+            raise ValueError("The power source changed during application.")
+    except (OSError, ValueError) as error:
+        if kind != "charge" and battery_status()[0] != source:
+            raise ValueError("Power source changed. TLP controls the new source; refresh the CPU tab.") from error
+        try:
+            for path in reversed(touched):
+                if path.read_text().strip() != previous[path]:
+                    path.write_text(previous[path])
+            if kind != "charge":
+                for path, value in protected.items():
+                    if path.read_text().strip() != value:
+                        path.write_text(value)
+            if any(path.read_text().strip() != value for path, value in (previous | protected).items()):
+                raise ValueError("Previous settings could not be verified.")
+        except (OSError, ValueError) as rollback:
+            raise ValueError(f"{short_error(error)} Rollback failed: {short_error(rollback)}") from error
+        raise
+    if kind == "charge":
+        print("Charge thresholds applied and verified.")
+    elif lowered:
+        print("CPU Boost off. The driver lowered the live frequency ceiling.")
+    else:
+        print("CPU setting verified. TLP may reapply its saved policy.")
 
 
 def short_error(error):
@@ -447,8 +1362,103 @@ def short_error(error):
     return str(error)
 
 
+@contextmanager
+def tlp_lock(path):
+    metadata = CONFIG_DIR.lstat()
+    if not stat.S_ISDIR(metadata.st_mode) or metadata.st_uid != 0 or metadata.st_mode & 0o022:
+        raise ValueError("TLP configuration directory permissions are unsafe.")
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "rb") as lock:
+        metadata = os.fstat(lock.fileno())
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != 0 or metadata.st_mode & 0o022:
+            raise ValueError("Vatra lock permissions are unsafe.")
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+def with_tlp_lock(action):
+    with ExitStack() as lock:
+        try:
+            lock.enter_context(tlp_lock(TLP_LOCK))
+        except BlockingIOError as error:
+            raise ValueError("A power change or temporary low-battery protection is active. Try again when it finishes.") from error
+        return action()
+
+
 def main():
     args = sys.argv[1:]
+    if len(args) == 2 and args[0] == "--tuning-status" and args[1] in ("cpu", "battery"):
+        tuning_status(args[1])
+        return
+    preview_tune = args[:2] == ["--preview", "--tune"]
+    if preview_tune or args[:1] == ["--tune"]:
+        plan = args[2:] if preview_tune else args[1:]
+        if len(plan) != (2 if preview_tune else 3) or plan[0] not in TUNING_KINDS:
+            raise ValueError("Invalid hardware setting.")
+        kind, value = plan[:2]
+        valid = (value in ("0", "1") if kind == "boost" else governor_choice(value)
+                 if kind == "governor" else bool(re.fullmatch(r"(?:-|0|[1-9][0-9]?|100):(?:-|[1-9][0-9]?|100)", value)))
+        if not valid:
+            raise ValueError("Invalid hardware setting value.")
+        if preview_tune:
+            edit_tuning(kind, value, None)
+        else:
+            if os.geteuid() != 0 or not re.fullmatch(r"--expect=[a-f0-9]{64}", plan[2]):
+                raise ValueError("Changing a hardware setting requires authorization and review.")
+            with_tlp_lock(lambda: edit_tuning(kind, value, plan[2].split("=", 1)[1]))
+        return
+    if args == ["--abm-status"]:
+        abm_status()
+        return
+    preview_abm = args[:2] == ["--preview", "--abm"]
+    if preview_abm or args[:1] == ["--abm"]:
+        plan = args[2:] if preview_abm else args[1:]
+        if (len(plan) != (2 if preview_abm else 3) or plan[0] not in ABM_KEYS
+                or plan[1] not in ABM_LEVELS):
+            raise ValueError("Invalid adaptive backlight level.")
+        if preview_abm:
+            edit_abm(*plan, None)
+        else:
+            if os.geteuid() != 0 or not re.fullmatch(r"--expect=[a-f0-9]{64}", plan[2]):
+                raise ValueError("Changing ABM requires authorization and a reviewed level.")
+            with_tlp_lock(lambda: edit_abm(*plan[:2], plan[2].split("=", 1)[1]))
+        return
+    if args == ["--usb-status"]:
+        usb_status()
+        return
+    preview_usb = args[:2] == ["--preview", "--usb"]
+    if preview_usb or args[:1] == ["--usb"]:
+        plan = args[2:] if preview_usb else args[1:]
+        if len(plan) != (1 if preview_usb else 2) or plan[0] not in ("0", "1"):
+            raise ValueError("Invalid USB autosuspend policy.")
+        if preview_usb:
+            edit_usb(plan[0], None)
+        else:
+            if os.geteuid() != 0 or not re.fullmatch(r"--expect=[a-f0-9]{64}", plan[1]):
+                raise ValueError("Changing USB autosuspend requires authorization and a reviewed policy.")
+            with_tlp_lock(lambda: edit_usb(plan[0], plan[1].split("=", 1)[1]))
+        return
+    if args == ["--wifi-status"]:
+        wifi_status()
+        return
+    preview_wifi = args[:2] == ["--preview", "--wifi"]
+    if preview_wifi or args[:1] == ["--wifi"]:
+        plan = args[2:] if preview_wifi else args[1:]
+        if (len(plan) != (2 if preview_wifi else 3) or plan[0] not in WIFI_KEYS
+                or plan[1] not in WIFI_VALUES):
+            raise ValueError("Invalid Wi-Fi setting.")
+        if preview_wifi:
+            edit_wifi(*plan, None)
+        else:
+            if os.geteuid() != 0 or not re.fullmatch(r"--expect=[a-f0-9]{64}", plan[2]):
+                raise ValueError("Changing Wi-Fi requires authorization and a reviewed setting.")
+            with_tlp_lock(lambda: edit_wifi(*plan[:2], plan[2].split("=", 1)[1]))
+        return
+    if len(args) == 2 and args[0] == "--watch-low-battery":
+        if os.geteuid() != 0 or args[1] not in tuple(map(str, LOW_BATTERY_THRESHOLDS)):
+            raise ValueError("Low-battery Power Saver requires authorization and a supported threshold.")
+        watch_low_battery(int(args[1]))
+        return
     if len(args) == 2 and args[0] == "--limits" and args[1] in KEYS:
         print_ranges(args[1])
         return
@@ -464,11 +1474,18 @@ def main():
         raise ValueError("Applying requires administrator authorization and a reviewed plan.")
     positional = []
     caps = {}
+    knobs = {}
     single_mode = None
     for arg in args:
         match = re.fullmatch(r"--cap-(AC|BAT)=([1-9][0-9]{0,7})", arg)
         if match and match[1] not in caps:
             caps[match[1]] = int(match[2])
+        elif knob := re.fullmatch(r"--(governor|boost)-(AC|BAT)=([a-z0-9_-]{1,30})", arg):
+            setting, target, value = knob.groups()
+            key = (GOV_KEYS if setting == "governor" else BOOST_KEYS)[target]
+            if key in knobs or not (governor_choice(value) if setting == "governor" else value in ("0", "1")):
+                raise ValueError("Invalid CPU profile control.")
+            knobs[key] = value
         elif arg.startswith("--profile=") and single_mode is None:
             single_mode = arg.split("=", 1)[1]
         else:
@@ -480,27 +1497,24 @@ def main():
     mode = rest[1] if len(rest) == 2 else None
     if mode is not None and mode not in CAP_PERCENT:
         raise ValueError("Unsupported mode.")
-    keep_epp = value == "keep" and battery is None and single_mode in (None, "custom") and bool(caps)
+    keep_epp = value == "keep" and battery is None and single_mode in (None, "custom") and bool(caps or knobs)
     if source not in KEYS or (value not in VALUES and not keep_epp) or (battery is not None and battery not in VALUES):
         raise ValueError("Unsupported power source or EPP.")
     if single_mode is not None and (single_mode not in (*CAP_PERCENT, "custom") or battery is not None):
         raise ValueError("Unsupported single-source profile.")
     if caps and not (mode or (battery is None and set(caps) == {source})):
         raise ValueError("Frequency limits do not match the selected power plan.")
+    if knobs and (not mode and (single_mode is None or any(not key.endswith("_" + source) for key in knobs))):
+        raise ValueError("CPU controls do not match the selected power plan.")
     if preview_only:
-        preview(source, value, battery, mode, single_mode, caps)
+        preview(source, value, battery, mode, single_mode, caps, knobs)
         return
-    metadata = CONFIG_DIR.lstat()
-    if not stat.S_ISDIR(metadata.st_mode) or metadata.st_uid != 0 or metadata.st_mode & 0o022:
-        raise ValueError("TLP configuration directory permissions are unsafe.")
-    fd = os.open("/run/vatra-tlp.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "rb") as lock:
-        metadata = os.fstat(lock.fileno())
-        if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != 0 or metadata.st_mode & 0o022:
-            raise ValueError("Vatra lock permissions are unsafe.")
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        print(apply(source, value, battery, mode, single_mode, caps, expected))
+    def apply_review():
+        if LOW_BATTERY_LINK.is_symlink() and LOW_BATTERY_RUNTIME.exists():
+            raise ValueError("Restart low-battery protection to restore the saved mode before applying.")
+        print(apply(source, value, battery, mode, single_mode, caps, expected, knobs))
 
+    with_tlp_lock(apply_review)
 
 if __name__ == "__main__":
     try:

@@ -11,7 +11,7 @@ use std::{
             net::UnixDatagram,
         },
     },
-    path::PathBuf,
+    path::{Path, PathBuf},
     thread,
     time::{Duration, Instant},
 };
@@ -109,6 +109,11 @@ impl Instance {
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                     Err(error) => return Err(error),
                 }
+                match fs::remove_file(directory.join("panel-mode")) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error),
+                }
                 let socket = UnixDatagram::bind(&socket_path)?;
                 return Ok(Some(Self { _lock: lock, socket_path, socket: Some(socket) }));
             }
@@ -128,6 +133,14 @@ impl Instance {
         }
     }
 
+    pub fn window_lock_path(&self) -> PathBuf {
+        self.socket_path.with_file_name("window.lock")
+    }
+
+    pub fn panel_mode_path(&self) -> PathBuf {
+        self.socket_path.with_file_name("panel-mode")
+    }
+
     pub fn listen(&mut self, mut activate: impl FnMut(Request) -> bool + Send + 'static) -> io::Result<()> {
         let socket = self.socket.take().expect("instance listener starts once");
         thread::Builder::new().name("vatra-activation".into()).spawn(move || {
@@ -142,8 +155,17 @@ impl Instance {
     }
 }
 
+pub fn lock_window(path: &Path) -> io::Result<File> {
+    let lock = OpenOptions::new().write(true).create(true).mode(0o600).open(path)?;
+    if unsafe { flock(lock.as_raw_fd(), LOCK_EX | LOCK_NB) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(lock)
+}
+
 impl Drop for Instance {
     fn drop(&mut self) {
+        let _ = fs::remove_file(self.panel_mode_path());
         let _ = fs::remove_file(&self.socket_path);
     }
 }
@@ -168,6 +190,18 @@ fn verify_private_dir(path: &std::path::Path, uid: u32) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_window_releases_the_panel_state() -> io::Result<()> {
+        let path = env::temp_dir().join(format!("vatra-window-lock-test-{}", std::process::id()));
+        let open = lock_window(&path)?;
+        assert_eq!(lock_window(&path).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        drop(open);
+        let reopened = lock_window(&path)?;
+        drop(reopened);
+        fs::remove_file(path)?;
+        Ok(())
+    }
 
     #[test]
     fn panel_modes_round_trip_through_single_instance_protocol() {

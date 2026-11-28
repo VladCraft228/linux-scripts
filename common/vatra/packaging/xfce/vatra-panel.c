@@ -1,4 +1,8 @@
 /* SPDX-License-Identifier: MIT */
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
 #include <gio/gio.h>
 #include <gtk/gtk.h>
 #include <libxfce4panel/libxfce4panel.h>
@@ -127,6 +131,69 @@ static gboolean draw_battery(GtkWidget *widget, cairo_t *cr, BatteryIndicator *i
     return FALSE;
 }
 
+static gchar *vatra_runtime_file(const gchar *name);
+
+static gboolean battery_tooltip(GtkWidget *button, gint x, gint y, gboolean keyboard_mode,
+                                GtkTooltip *tooltip, gpointer data)
+{
+    (void)x;
+    (void)y;
+    (void)keyboard_mode;
+    (void)data;
+    BatteryIndicator *indicator = g_object_get_data(G_OBJECT(button), "vatra-indicator");
+    GDBusProxy *device = indicator->device;
+    g_autoptr(GString) text = g_string_new("Vatra Panel");
+    if (indicator->battery_level < 0 || !device) {
+        g_autoptr(GVariant) present = device
+            ? g_dbus_proxy_get_cached_property(device, "IsPresent") : NULL;
+        gboolean no_battery = present && g_variant_is_of_type(present, G_VARIANT_TYPE_BOOLEAN)
+            && !g_variant_get_boolean(present);
+        g_string_append(text, no_battery ? "\nNo battery detected" : "\nBattery status unavailable");
+    } else {
+        g_autoptr(GVariant) state = g_dbus_proxy_get_cached_property(device, "State");
+        guint id = state && g_variant_is_of_type(state, G_VARIANT_TYPE_UINT32)
+            ? g_variant_get_uint32(state) : 0;
+        const gchar *states[] = { "Unknown", "Charging", "Discharging", "Empty", "Fully charged",
+                                   "Waiting to charge", "Waiting to discharge" };
+        const gchar *description = id < G_N_ELEMENTS(states) ? states[id] : states[0];
+        g_string_append_printf(text, " · %d%% · %s", indicator->battery_level, description);
+        if (id == 1 || id == 2) {
+            g_autoptr(GVariant) time = g_dbus_proxy_get_cached_property(device,
+                id == 1 ? "TimeToFull" : "TimeToEmpty");
+            g_autoptr(GVariant) rate = g_dbus_proxy_get_cached_property(device, "EnergyRate");
+            if (rate && g_variant_is_of_type(rate, G_VARIANT_TYPE_DOUBLE)) {
+                gdouble watts = g_variant_get_double(rate);
+                if (watts > 0.0 && watts < 1e4)
+                    g_string_append_printf(text, " · %.1f W", watts);
+            }
+            if (time && g_variant_is_of_type(time, G_VARIANT_TYPE_INT64)) {
+                gint64 seconds = g_variant_get_int64(time);
+                if (seconds > 0) {
+                    gint64 minutes = seconds / 60 + (seconds % 60 != 0);
+                    g_string_append_printf(text, "\nEstimated: %" G_GINT64_FORMAT "h %02"
+                        G_GINT64_FORMAT "m %s", minutes / 60, minutes % 60,
+                        id == 1 ? "to full" : "to empty");
+                }
+            }
+        }
+    }
+
+    g_autofree gchar *lock_path = vatra_runtime_file("instance.lock");
+    int fd = open(lock_path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    gboolean running = fd >= 0 && flock(fd, LOCK_SH | LOCK_NB) == -1 && errno == EWOULDBLOCK;
+    if (fd >= 0)
+        close(fd);
+    g_autofree gchar *mode_path = vatra_runtime_file("panel-mode");
+    g_autofree gchar *mode = NULL;
+    if (running && g_file_get_contents(mode_path, &mode, NULL, NULL) && *mode)
+        g_string_append_printf(text, "\nMode: %s", mode);
+    else
+        g_string_append(text, "\nMode: Unavailable");
+
+    gtk_tooltip_set_text(tooltip, text->str);
+    return TRUE;
+}
+
 static void update_battery(GtkWidget *button)
 {
     BatteryIndicator *indicator = g_object_get_data(G_OBJECT(button), "vatra-indicator");
@@ -142,9 +209,7 @@ static void update_battery(GtkWidget *button)
 
     const gchar *icon_name = "battery-missing-symbolic";
     const gchar *label = "--";
-    const gchar *tooltip = "Vatra — Battery status unavailable";
     g_autofree gchar *charge = NULL;
-    g_autofree gchar *charge_tooltip = NULL;
     if (present && g_variant_is_of_type(present, G_VARIANT_TYPE_BOOLEAN)) {
         if (g_variant_get_boolean(present)) {
             const gchar *name = icon && g_variant_is_of_type(icon, G_VARIANT_TYPE_STRING)
@@ -156,15 +221,12 @@ static void update_battery(GtkWidget *button)
                     indicator->battery_level = (gint)(level + 0.5);
                     charge = g_strdup_printf("%d%%", indicator->battery_level);
                     label = charge;
-                    charge_tooltip = g_strdup_printf("Vatra Panel · %s%s", charge,
-                        indicator->charging ? " · Charging" : "");
-                    tooltip = charge_tooltip;
+
                 }
             }
         } else {
             icon_name = "ac-adapter-symbolic";
             label = "AC";
-            tooltip = "Vatra — No battery detected";
         }
     }
 
@@ -177,7 +239,7 @@ static void update_battery(GtkWidget *button)
     gtk_widget_set_visible(indicator->image, indicator->battery_level < 0);
     gtk_widget_set_visible(indicator->art, indicator->battery_level >= 0);
     gtk_widget_queue_draw(indicator->art);
-    gtk_widget_set_tooltip_text(button, tooltip);
+
 }
 
 static void battery_changed(GDBusProxy *device, GVariant *changed,
@@ -245,11 +307,42 @@ static void request_power_mode(GtkMenuItem *item, gpointer data)
     launch_vatra("--power-mode", data);
 }
 
-static void quit_vatra(GtkMenuItem *item, gpointer data)
+static gchar *vatra_runtime_file(const gchar *name)
 {
-    (void)item;
+    const gchar *runtime = g_getenv("XDG_RUNTIME_DIR");
+    g_autofree gchar *fallback = NULL;
+    if (!runtime || !g_path_is_absolute(runtime)) {
+        fallback = g_strdup_printf("/tmp/vatra-%u", (guint)getuid());
+        runtime = fallback;
+    }
+    return g_build_filename(runtime, "vatra-instance", name, NULL);
+}
+
+static gboolean vatra_window_is_open(void)
+{
+    g_autofree gchar *path = vatra_runtime_file("window.lock");
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0)
+        return FALSE;
+
+    gboolean open_window = flock(fd, LOCK_EX | LOCK_NB) == -1 && errno == EWOULDBLOCK;
+    close(fd);
+    return open_window;
+}
+
+static void update_window_action(GtkWidget *item, gpointer data)
+{
     (void)data;
-    launch_vatra("--quit", NULL);
+    gboolean open_window = vatra_window_is_open();
+    gtk_menu_item_set_label(GTK_MENU_ITEM(item), open_window ? "Quit Vatra" : "Open Vatra");
+    g_object_set_data(G_OBJECT(item), "vatra-quit", GINT_TO_POINTER(open_window));
+}
+
+static void activate_window_action(GtkMenuItem *item, gpointer data)
+{
+    (void)data;
+    gboolean quit = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(item), "vatra-quit"));
+    launch_vatra(quit ? "--quit" : NULL, NULL);
 }
 
 static void add_panel_menu(XfcePanelPlugin *plugin)
@@ -260,11 +353,6 @@ static void add_panel_menu(XfcePanelPlugin *plugin)
         { "Performance", "performance" },
         { "Power Saver", "power-saver" },
     };
-
-    GtkWidget *open = gtk_menu_item_new_with_label("Open Vatra");
-    g_signal_connect(open, "activate", G_CALLBACK(open_vatra), NULL);
-    gtk_widget_show(open);
-    xfce_panel_plugin_menu_insert_item(plugin, GTK_MENU_ITEM(open));
 
     GtkWidget *power = gtk_menu_item_new_with_label("Power modes");
     GtkWidget *submenu = gtk_menu_new();
@@ -282,10 +370,11 @@ static void add_panel_menu(XfcePanelPlugin *plugin)
     gtk_widget_show(settings);
     xfce_panel_plugin_menu_insert_item(plugin, GTK_MENU_ITEM(settings));
 
-    GtkWidget *quit = gtk_menu_item_new_with_label("Quit Vatra");
-    g_signal_connect(quit, "activate", G_CALLBACK(quit_vatra), NULL);
-    gtk_widget_show(quit);
-    xfce_panel_plugin_menu_insert_item(plugin, GTK_MENU_ITEM(quit));
+    GtkWidget *window_action = gtk_menu_item_new_with_label("Open Vatra");
+    g_signal_connect(window_action, "map", G_CALLBACK(update_window_action), NULL);
+    g_signal_connect(window_action, "activate", G_CALLBACK(activate_window_action), NULL);
+    gtk_widget_show(window_action);
+    xfce_panel_plugin_menu_insert_item(plugin, GTK_MENU_ITEM(window_action));
 }
 
 static void update_layout(XfcePanelPlugin *plugin, GParamSpec *property, GtkWidget *button)
@@ -444,6 +533,8 @@ static void construct_panel(XfcePanelPlugin *plugin)
     xfce_panel_plugin_add_action_widget(plugin, button);
     add_panel_menu(plugin);
     g_signal_connect(button, "clicked", G_CALLBACK(open_vatra), NULL);
+    gtk_widget_set_has_tooltip(button, TRUE);
+    g_signal_connect(button, "query-tooltip", G_CALLBACK(battery_tooltip), NULL);
     g_signal_connect_object(plugin, "notify::mode", G_CALLBACK(update_layout), button, 0);
     g_signal_connect_object(plugin, "notify::size", G_CALLBACK(update_layout), button, 0);
     g_signal_connect_object(plugin, "notify::icon-size", G_CALLBACK(update_layout), button, 0);

@@ -2,15 +2,24 @@ mod appearance;
 mod dashboard;
 mod history;
 mod instance;
+mod low_battery;
 mod telemetry;
 mod tray;
+mod wifi;
+mod abm;
+mod backlight;
+mod package_power;
+mod tuning;
+#[path = "tray/gio.rs"]
+mod gio;
+mod usb;
 mod profiles;
 mod presets;
 
 use appearance::Appearance;
 use tray::Indicator;
 use dashboard::{Dashboard, Page, SIDEBAR_WIDTH};
-use history::History;
+use history::{History, Metric, Sample};
 use profiles::{Diagnostics, PowerSource, Profile};
 use presets::{CpuRange, Presets, EPP_OPTIONS};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -46,9 +55,14 @@ fn read_snapshot() -> Snapshot {
 struct App {
     surface: Option<softbuffer::Surface<Rc<Window>, Rc<Window>>>,
     window: Option<Rc<Window>>,
+    window_lock_path: std::path::PathBuf,
+    panel_mode_path: std::path::PathBuf,
+    published_panel_mode: Option<&'static str>,
+    window_lock: Option<std::fs::File>,
     canvas: Option<Pixmap>,
     dashboard: Dashboard,
     snapshot: Snapshot,
+    package_power: package_power::PackagePower,
     history: History,
     next_sample: Instant,
     error: Option<String>,
@@ -61,6 +75,15 @@ struct App {
     power_refresh_attempts: u8,
     cursor: Option<(f64, f64)>,
     range_minutes: u64,
+    history_metric: Metric,
+    wifi: Result<wifi::Status, String>,
+    usb: Result<usb::Status, String>,
+    abm: Result<abm::Status, String>,
+    backlight: backlight::Control,
+    tuning_cpu: Result<tuning::Cpu, String>,
+    charge: Result<tuning::OptionState, String>,
+    charge_draft: [Option<u8>; 2],
+    device_tab: dashboard::DeviceTab,
     dragging_range: bool,
     battery_transition: Option<(f64, f64, Instant)>,
     next_frame: Instant,
@@ -69,11 +92,15 @@ struct App {
     appearance: Appearance,
     apply_result: Option<Receiver<String>>,
     apply_message: String,
+    low_battery: low_battery::LowBattery,
+    resume_low_battery: bool,
+    quit_after_low_battery: bool,
     proxy: EventLoopProxy<AppEvent>,
     indicator: Indicator,
     xfce_panel_available: bool,
     xfce_panel_visible: Option<bool>,
     xfce_panel_probe_pending: bool,
+    closing_panel_window: Option<WindowId>,
     tray: Option<tray::Tray>,
     tray_generation: u64,
     tray_deadline: Option<Instant>,
@@ -84,7 +111,15 @@ struct App {
 impl App {
     fn sample(&mut self) {
         let snapshot = read_snapshot();
-        if snapshot.external_power != self.snapshot.external_power {
+        if self.window.is_some() {
+            #[cfg(feature = "test-support")]
+            let root = std::env::var_os("VATRA_TEST_SYSFS").map(std::path::PathBuf::from);
+            #[cfg(not(feature = "test-support"))]
+            let root: Option<std::path::PathBuf> = None;
+            self.package_power.sample(root.as_deref().unwrap_or_else(|| Path::new("/sys")));
+        }
+        let source_changed = snapshot.external_power != self.snapshot.external_power;
+        if source_changed {
             self.power_refresh_attempts = 3;
             self.review = None;
             if self.apply_result.is_none() {
@@ -105,9 +140,18 @@ impl App {
                 self.power_refresh_attempts = 0;
             }
             self.diagnostics = Some(diagnostics);
+            if self.auxiliary == Some(Page::Devices) { self.refresh_devices(); }
             if self.advanced { self.refresh_cpu_ranges(); }
         }
-        self.history.record(history::now(), self.snapshot.battery.as_ref().and_then(|battery| battery.signed_power()));
+        let sample = self.snapshot.battery.as_ref().map_or_else(Sample::default, |battery| Sample {
+            watts: battery.signed_power(),
+            percent: battery.percent,
+            temperature: battery.temperature,
+        });
+        self.history.record(history::now(), sample);
+        if self.showing_display() && self.window.is_some() && self.backlight.pending.is_none() {
+            self.backlight.refresh();
+        }
         self.update_tray();
         self.probe_xfce_panel();
         self.next_sample = Instant::now() + SAMPLE_INTERVAL;
@@ -127,11 +171,19 @@ impl App {
         self.surface = Some(softbuffer::Surface::new(&context, Rc::clone(&window))?);
         window.request_redraw();
         self.window = Some(window);
+        match instance::lock_window(&self.window_lock_path) {
+            Ok(lock) => self.window_lock = Some(lock),
+            Err(error) => eprintln!("Could not publish Vatra window state: {error}"),
+        }
         Ok(())
     }
 
     fn render(&mut self) -> Result<(), Box<dyn std::error::Error>> {
         let indicator_status = self.indicator_status();
+        let can_edit_wifi = self.can_edit_wifi();
+        let can_edit_usb = self.can_edit_usb();
+        let can_edit_abm = self.can_edit_abm();
+        let can_tune = self.can_apply_mode();
         let (Some(window), Some(surface)) = (&self.window, &mut self.surface) else { return Ok(()) };
         let size = window.inner_size();
         let (Some(width), Some(height)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else {
@@ -148,7 +200,9 @@ impl App {
         }).or_else(|| self.snapshot.battery.as_ref().and_then(|battery| battery.percent));
         let animation_phase = 1.0 - (self.next_sample.saturating_duration_since(Instant::now())
             .as_secs_f32() / SAMPLE_INTERVAL.as_secs_f32()).clamp(0.0, 1.0);
-        let active_mode = active_mode(self.diagnostics.as_ref(), &self.snapshot, &self.presets);
+        let active_mode = if self.low_battery.active {
+            self.diagnostics.as_ref().and_then(Diagnostics::saved_mode)
+        } else { active_mode(self.diagnostics.as_ref(), &self.snapshot, &self.presets) };
         self.dashboard.draw(
             canvas, window.scale_factor() as f32, &self.snapshot, &self.history,
             self.profile.zip(self.diagnostics.as_ref()),
@@ -162,6 +216,7 @@ impl App {
             self.cpu_ranges.as_ref().map_err(String::as_str),
             &self.apply_message,
             self.apply_result.is_some(),
+            &self.low_battery,
             self.review.as_ref(),
             page(self.auxiliary, self.profile, self.advanced),
             self.appearance,
@@ -169,6 +224,22 @@ impl App {
             tlp_helper().is_some(),
             self.cursor,
             self.range_minutes,
+            self.history_metric,
+            self.wifi.as_ref().map_err(String::as_str),
+            can_edit_wifi,
+            self.usb.as_ref().map_err(String::as_str),
+            can_edit_usb,
+            self.abm.as_ref().map_err(String::as_str),
+            can_edit_abm,
+            self.device_tab,
+            &self.backlight,
+            dashboard::TuningView {
+                cpu: self.tuning_cpu.as_ref().map_err(String::as_str),
+                charge: self.charge.as_ref().map_err(String::as_str),
+                draft: self.charge_draft,
+                editable: can_tune,
+            },
+            &self.package_power,
             battery_fill,
             animation_phase,
         );
@@ -200,6 +271,7 @@ impl App {
         self.auxiliary = None;
         self.profile = profile;
         self.dragging_range = false;
+        self.backlight.drag = None;
         if profile.is_none() { self.advanced = false; }
         self.review = None;
         if self.apply_result.is_none() {
@@ -218,8 +290,51 @@ impl App {
         }
     }
 
+    fn can_apply_mode(&self) -> bool {
+        self.apply_result.is_none() && !self.low_battery.blocks_manual_changes()
+    }
+
+    fn start_low_battery(&mut self) {
+        if let Some(helper) = tlp_helper() {
+            let proxy = self.proxy.clone();
+            self.low_battery.start(helper, move |event| {
+                let _ = proxy.send_event(AppEvent::LowBattery(event));
+            });
+        }
+    }
+
+    fn edit_low_battery(&mut self, edit: dashboard::LowBatteryEdit) {
+        if self.apply_result.is_some() || self.low_battery.pending {
+            return;
+        }
+        match edit {
+            dashboard::LowBatteryEdit::Toggle if self.low_battery.enabled() => {
+                if self.low_battery.set_enabled(false) {
+                    if self.low_battery.running() {
+                        self.low_battery.stop();
+                    } else {
+                        self.low_battery.message = "Low-battery protection is off.".into();
+                    }
+                }
+            }
+            dashboard::LowBatteryEdit::Toggle => {
+                if self.low_battery.set_enabled(true) {
+                    self.start_low_battery();
+                }
+            }
+            dashboard::LowBatteryEdit::Retry => self.start_low_battery(),
+            dashboard::LowBatteryEdit::Threshold => self.low_battery.change_threshold(),
+        }
+        if let Some(window) = &self.window { window.request_redraw(); }
+        self.update_tray();
+    }
+
     fn choose_quick_mode(&mut self, mode: Profile, from_tray: Option<&ActiveEventLoop>) {
-        if self.apply_result.is_some() {
+        if !self.can_apply_mode() {
+            if let Some(event_loop) = from_tray.filter(|_| self.low_battery.running()) {
+                self.open_page(Page::Modes);
+                self.show_window(event_loop);
+            }
             return;
         }
         self.diagnostics = Some(self.read_diagnostics());
@@ -231,7 +346,10 @@ impl App {
                 let caps: Vec<_> = PowerSource::ALL.into_iter().filter_map(|source| {
                     self.presets.cap(mode, source).map(|khz| format!("--cap-{}={khz}", source.label()))
                 }).collect();
-                let args: Vec<_> = args.into_iter().chain(caps.iter().map(String::as_str)).collect();
+                let knobs: Vec<_> = PowerSource::ALL.into_iter().flat_map(|source| {
+                    self.presets.knob_arguments(mode, source)
+                }).collect();
+                let args: Vec<_> = args.into_iter().chain(caps.iter().chain(&knobs).map(String::as_str)).collect();
                 load_review(mode.name(), &args)
             });
         if matches!(&result, Ok(review) if active && !review.has_changes()) {
@@ -294,6 +412,7 @@ impl App {
     }
 
     fn refresh_cpu_ranges(&mut self) {
+        self.tuning_cpu = tuning::Cpu::read(tlp_helper());
         self.cpu_ranges = tlp_helper().ok_or_else(|| "Install the Vatra TLP helper to edit CPU limits.".to_owned())
             .and_then(|helper| {
                 let active = self.diagnostics.as_ref().and_then(|diagnostics| diagnostics.source)
@@ -333,6 +452,27 @@ impl App {
         if let Some(window) = &self.window { window.request_redraw(); }
     }
 
+    fn edit_profile_knob(&mut self, edit: dashboard::ProfileKnob) {
+        if !self.advanced || self.apply_result.is_some() { return; }
+        let Some((index, diagnostics)) = self.profile.zip(self.diagnostics.as_ref()) else { return };
+        let Some(source) = diagnostics.preview_source(self.preview_source) else { return };
+        let (name, value) = match edit {
+            dashboard::ProfileKnob::Boost(value) => ("boost", value.map(str::to_owned)),
+            dashboard::ProfileKnob::Governor(index) => {
+                let value = index.and_then(|index| self.tuning_cpu.as_ref().ok()
+                    .and_then(|cpu| cpu.governors().nth(index)).map(str::to_owned));
+                if index.is_some() && value.is_none() { return; }
+                ("governor", value)
+            }
+        };
+        let profile = Profile::ALL[index];
+        self.apply_message = match self.presets.edit_knob(profile, source, name, value.as_deref()) {
+            Ok(()) => format!("{} {} preset saved in Vatra.", source.label(), profile.name()),
+            Err(error) => format!("Could not save CPU setting: {error}"),
+        };
+        if let Some(window) = &self.window { window.request_redraw(); }
+    }
+
     fn advanced_automatic_is_current(&self) -> bool {
         self.profile.is_some_and(|index| Profile::ALL[index] == Profile::Automatic)
             && self.diagnostics.as_ref().is_some_and(|diagnostics| {
@@ -341,7 +481,7 @@ impl App {
     }
 
     fn review_advanced(&mut self) {
-        if !self.advanced || self.apply_result.is_some() || tlp_helper().is_none()
+        if !self.advanced || !self.can_apply_mode() || tlp_helper().is_none()
             || self.advanced_automatic_is_current()
         {
             return;
@@ -356,13 +496,15 @@ impl App {
         let cap = self.presets.cap(profile, target);
         let changes_cap = cap.is_some() || profile.id() != "custom";
         if changes_cap && self.cpu_ranges.is_err() { return; }
+        let knobs: Vec<_> = self.presets.knob_arguments(profile, target).collect();
         let requested = self.presets.requested_epp(profile, target, &self.snapshot)
-            .or_else(|| cap.map(|_| "keep"));
-        let Some((source, epp)) = diagnostics.apply_target(requested, Some(target), &self.snapshot, changes_cap) else { return };
+            .or_else(|| (cap.is_some() || !knobs.is_empty()).then_some("keep"));
+        let Some((source, epp)) = diagnostics.apply_target(requested, Some(target), &self.snapshot,
+            changes_cap || !knobs.is_empty()) else { return };
         let flag = format!("--profile={}", profile.id());
         let cap_flag = cap.map(|khz| format!("--cap-{source}={khz}"));
         let args: Vec<_> = [source, epp, flag.as_str()].into_iter()
-            .chain(cap_flag.as_deref()).collect();
+            .chain(cap_flag.as_deref()).chain(knobs.iter().map(String::as_str)).collect();
         self.preview_apply(&format!("{} ({source})", profile.name()), &args);
     }
 
@@ -402,16 +544,145 @@ impl App {
                     }
                 }
             }
-            Page::Diagnostics | Page::Appearance | Page::About => {
+            Page::Diagnostics | Page::Devices | Page::Appearance | Page::About => {
                 self.select(None);
                 self.auxiliary = Some(page);
                 if page == Page::Appearance {
                     self.probe_xfce_panel();
                 }
+                if page == Page::Devices {
+                    self.refresh_devices();
+                }
                 if page == Page::Diagnostics {
                     self.diagnostics = Some(self.read_diagnostics());
                 }
             }
+        }
+        if let Some(window) = &self.window { window.request_redraw(); }
+    }
+
+    fn can_edit_wifi(&self) -> bool {
+        self.can_apply_mode() && self.wifi.as_ref().is_ok_and(|status| status.blocked.is_empty())
+    }
+
+    fn tuning_view(&self) -> dashboard::TuningView<'_> {
+        dashboard::TuningView {
+            cpu: self.tuning_cpu.as_ref().map_err(String::as_str),
+            charge: self.charge.as_ref().map_err(String::as_str),
+            draft: self.charge_draft,
+            editable: self.can_apply_mode(),
+        }
+    }
+
+    fn refresh_devices(&mut self) {
+        match self.device_tab {
+            dashboard::DeviceTab::Peripherals => {
+                self.wifi = wifi::Status::read(tlp_helper());
+                self.usb = usb::Status::read(tlp_helper());
+            }
+            dashboard::DeviceTab::Display => {
+                self.abm = abm::Status::read(tlp_helper());
+                self.backlight.refresh();
+            }
+            dashboard::DeviceTab::Cpu => self.tuning_cpu = tuning::Cpu::read(tlp_helper()),
+            dashboard::DeviceTab::Battery => {
+                let draft_changed = self.charge.as_ref().is_ok_and(|status| self.charge_draft != status.thresholds());
+                self.charge = tuning::charge(tlp_helper());
+                if !draft_changed {
+                    self.charge_draft = self.charge.as_ref().map_or([None; 2], tuning::OptionState::thresholds);
+                }
+            }
+        }
+    }
+
+    fn can_edit_usb(&self) -> bool {
+        self.can_apply_mode() && self.usb.as_ref().is_ok_and(|status| status.blocked.is_empty())
+    }
+
+    fn showing_display(&self) -> bool {
+        self.auxiliary == Some(Page::Devices) && self.device_tab == dashboard::DeviceTab::Display
+    }
+
+    fn can_edit_brightness(&self) -> bool {
+        self.backlight.device.is_ok() && self.backlight.pending.is_none()
+    }
+
+    fn set_brightness(&mut self, percent: u8) {
+        if !self.can_edit_brightness() { return; }
+        self.backlight.refresh();
+        let Some((name, value)) = self.backlight.device.as_ref().ok().and_then(|device| device.request(percent))
+            else { return; };
+        self.backlight.pending = Some(percent.clamp(1, 100));
+        self.backlight.message = "Applying brightness…".into();
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let _ = proxy.send_event(AppEvent::Brightness(backlight::apply(&name, value)));
+        });
+    }
+
+    fn finish_brightness_drag(&mut self) {
+        if let Some(percent) = self.backlight.drag.take() {
+            self.set_brightness(percent);
+        }
+        if let Some(window) = &self.window { window.request_redraw(); }
+    }
+
+    fn can_edit_abm(&self) -> bool {
+        self.can_apply_mode() && self.abm.as_ref().is_ok_and(|status| status.blocked.is_empty())
+    }
+
+    fn edit_device(&mut self, edit: dashboard::DeviceEdit) {
+        match edit {
+            dashboard::DeviceEdit::Tab(tab) if self.device_tab != tab => {
+                self.device_tab = tab;
+                self.charge = Err("Battery status has not been checked.".into());
+                self.backlight.drag = None;
+                self.refresh_devices();
+                if self.apply_result.is_none() { self.apply_message.clear(); }
+            }
+            dashboard::DeviceEdit::Refresh if self.apply_result.is_none() => {
+                self.charge = Err("Battery status has not been checked.".into());
+                self.refresh_devices();
+                self.apply_message.clear();
+            }
+            dashboard::DeviceEdit::Wifi(source, value) if self.can_edit_wifi() => {
+                self.preview_apply("Wi-Fi power saving", &["--wifi", source, value]);
+            }
+            dashboard::DeviceEdit::Usb(value) if self.can_edit_usb() => {
+                self.preview_apply("USB autosuspend", &["--usb", value]);
+            }
+            dashboard::DeviceEdit::Abm(source, level) if self.can_edit_abm() => {
+                match load_review("adaptive backlight", &["--abm", source, level]) {
+                    Ok(review) if !review.has_changes() => {
+                        self.review = None;
+                        self.apply_message = if review.abm_applies_live() {
+                            "This ABM level is already active.".into()
+                        } else {
+                            "This ABM level is already saved for this power source.".into()
+                        };
+                    }
+                    result => self.set_review(result),
+                }
+            }
+            dashboard::DeviceEdit::CpuBoost(level) if self.can_apply_mode() => {
+                self.preview_apply("CPU Boost", &["--tune", "boost", level]);
+            }
+            dashboard::DeviceEdit::Governor(index) if self.can_apply_mode() => {
+                if let Some(governor) = self.tuning_cpu.as_ref().ok().and_then(|cpu| {
+                    cpu.governors().nth(index).map(str::to_owned)
+                }) {
+                    self.preview_apply("CPU governor", &["--tune", "governor", &governor]);
+                }
+            }
+            dashboard::DeviceEdit::Threshold(index, delta) if self.can_apply_mode() => {
+                tuning::adjust_threshold(&mut self.charge_draft, index, delta);
+                self.apply_message.clear();
+            }
+            dashboard::DeviceEdit::ReviewThresholds if self.can_apply_mode() => {
+                let [start, stop] = self.charge_draft.map(|value| value.map_or_else(|| "-".into(), |n| n.to_string()));
+                self.preview_apply("charge thresholds", &["--tune", "charge", &format!("{start}:{stop}")]);
+            }
+            _ => {}
         }
         if let Some(window) = &self.window { window.request_redraw(); }
     }
@@ -439,6 +710,7 @@ impl App {
     }
 
     fn start_apply(&mut self, args: Vec<String>) {
+        if !self.can_apply_mode() { return; }
         let Some(helper) = tlp_helper() else { return };
         self.apply_message = "Waiting for authorization and TLP verification...".into();
         let (sender, receiver) = mpsc::channel();
@@ -463,6 +735,18 @@ impl App {
         }
     }
 
+    fn request_quit(&mut self, event_loop: &ActiveEventLoop) {
+        match (self.low_battery.running(), self.low_battery.pending) {
+            (true, false) => {
+                self.quit_after_low_battery = true;
+                self.low_battery.stop();
+                if let Some(window) = &self.window { window.request_redraw(); }
+            }
+            (false, true) => self.quit_after_low_battery = true,
+            _ => event_loop.exit(),
+        }
+    }
+
     fn handle_request(&mut self, event_loop: &ActiveEventLoop, request: instance::Request) {
         match request {
             instance::Request::Activate => self.show_window(event_loop),
@@ -471,7 +755,7 @@ impl App {
                 self.show_window(event_loop);
             }
             instance::Request::Background => {}
-            instance::Request::Quit => event_loop.exit(),
+            instance::Request::Quit => self.request_quit(event_loop),
             instance::Request::IndicatorSettings => {
                 self.open_page(Page::Appearance);
                 self.show_window(event_loop);
@@ -544,6 +828,7 @@ impl App {
             }
         }
         self.indicator = next;
+        self.update_tray();
         Ok(())
     }
 
@@ -561,14 +846,38 @@ impl App {
     }
 
     fn update_tray(&mut self) {
+        let can_apply = self.can_apply_mode();
+        let mode = if self.low_battery.active { Some(Profile::PowerSaver) }
+            else { active_mode(self.diagnostics.as_ref(), &self.snapshot, &self.presets) };
+        if self.indicator == Indicator::XfcePanel {
+            let name = if self.low_battery.active { "Temporary Power Saver" }
+                else { mode.map_or("No matching preset", Profile::name) };
+            if self.published_panel_mode != Some(name) {
+                let temporary = self.panel_mode_path.with_extension("tmp");
+                let result = std::fs::write(&temporary, name).and_then(|_| {
+                    std::fs::rename(&temporary, &self.panel_mode_path)
+                });
+                if result.is_ok() {
+                    self.published_panel_mode = Some(name);
+                } else {
+                    let _ = std::fs::remove_file(temporary);
+                }
+            }
+        }
         if let Some(tray) = &mut self.tray {
-            let mode = active_mode(self.diagnostics.as_ref(), &self.snapshot, &self.presets);
-            tray.update(&self.snapshot, mode, self.apply_result.is_none()
-                && tlp_helper().is_some(), &self.apply_message, self.appearance);
+            let temporary = self.low_battery.active.then(|| {
+                let base = self.diagnostics.as_ref().and_then(Diagnostics::saved_mode)
+                    .map_or("TLP settings", Profile::name);
+                format!("Saved: {base} · Temporary CPU limit: {}", self.snapshot.maximum)
+            });
+            tray.update(&self.snapshot, mode, can_apply
+                && tlp_helper().is_some(), temporary.as_deref().unwrap_or(&self.apply_message),
+                self.appearance, self.window.is_some());
         }
     }
 
     fn show_window(&mut self, event_loop: &ActiveEventLoop) {
+        self.closing_panel_window = None;
         self.start_in_tray = false;
         if self.window.is_none() {
             if let Err(error) = self.open(event_loop) {
@@ -583,6 +892,28 @@ impl App {
                 window.request_user_attention(Some(UserAttentionType::Informational));
             }
         }
+        self.update_tray();
+    }
+
+    fn close_window(&mut self, event_loop: &ActiveEventLoop, panel_visible: bool) {
+        let message = match self.indicator {
+            Indicator::Tray if self.tray.as_ref().is_some_and(|tray| tray.embedded) => "Minimized to tray.",
+            Indicator::XfcePanel if panel_visible => "Minimized to Vatra Panel.",
+            _ => {
+                self.request_quit(event_loop);
+                return;
+            }
+        };
+        self.start_in_tray = true;
+        self.surface = None;
+        self.canvas = None;
+        self.window = None;
+        self.window_lock = None;
+        self.backlight.drag = None;
+        self.cursor = None;
+        self.dragging_range = false;
+        self.update_tray();
+        std::thread::spawn(move || { tray::notify(message); });
     }
 
     fn remove_tray(&mut self) {
@@ -621,21 +952,55 @@ enum AppEvent {
     Tray(u64, tray::Action),
     ModeNotice { message: String, delivered: bool },
     XfcePanelVisibility(Option<bool>),
+    CloseAfterPanelProbe(WindowId, bool),
+    LowBattery(low_battery::Event),
+    Brightness(Result<(), String>),
 }
 
 impl ApplicationHandler<AppEvent> for App {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: AppEvent) {
         match event {
             AppEvent::Instance(request) => self.handle_request(event_loop, request),
+            AppEvent::Brightness(result) => {
+                self.backlight.pending = None;
+                self.backlight.message = result.err().unwrap_or_default();
+                self.backlight.refresh();
+                if let Some(window) = &self.window { window.request_redraw(); }
+            }
+            AppEvent::LowBattery(event) => {
+                let stopped = matches!(&event, low_battery::Event::Stopped(_));
+                let was_active = self.low_battery.active;
+                self.low_battery.handle(event);
+                if self.low_battery.active != was_active {
+                    self.review = None;
+                }
+                if stopped && self.quit_after_low_battery {
+                    event_loop.exit();
+                    return;
+                }
+                self.sample();
+                self.diagnostics = Some(self.read_diagnostics());
+                self.update_tray();
+                if let Some(window) = &self.window { window.request_redraw(); }
+            }
             AppEvent::XfcePanelVisibility(visible) => {
                 self.xfce_panel_probe_pending = false;
                 self.xfce_panel_visible = visible;
                 if let Some(window) = &self.window { window.request_redraw(); }
             }
+            AppEvent::CloseAfterPanelProbe(id, visible) => {
+                if self.closing_panel_window.take() == Some(id)
+                    && self.window.as_ref().is_some_and(|window| window.id() == id)
+                {
+                    self.close_window(event_loop, visible);
+                }
+            }
             AppEvent::ModeNotice { message, delivered } => {
                 if self.window.is_none() && self.apply_message == message {
                     if delivered {
-                        if self.tray.is_none() { event_loop.exit(); }
+                        if self.tray.is_none() && !self.start_in_tray && !self.low_battery.running() {
+                            event_loop.exit();
+                        }
                     } else {
                         self.open_page(Page::Modes);
                         self.apply_message = message;
@@ -652,10 +1017,7 @@ impl ApplicationHandler<AppEvent> for App {
                     return;
                 };
                 match action {
-                    tray::Action::Open => {
-                        self.select(None);
-                        self.show_window(event_loop);
-                    }
+                    tray::Action::Open => self.show_window(event_loop),
                     tray::Action::Embedded(embedded) => {
                         if let Some(tray) = &mut self.tray { tray.embedded = embedded; }
                         if embedded {
@@ -678,7 +1040,7 @@ impl ApplicationHandler<AppEvent> for App {
                         self.select_indicator(Indicator::Off);
                         self.show_window(event_loop);
                     }
-                    tray::Action::Quit => event_loop.exit(),
+                    tray::Action::Quit => self.request_quit(event_loop),
                     tray::Action::Watcher(_) | tray::Action::SniReady(_) | tray::Action::Fallback(..) | tray::Action::Exited => {}
                 }
                 self.update_tray();
@@ -693,20 +1055,26 @@ impl ApplicationHandler<AppEvent> for App {
         } else if self.window.is_none() && !self.start_in_tray {
             self.show_window(event_loop);
         }
+        if std::mem::take(&mut self.resume_low_battery) && self.low_battery.enabled() {
+            self.start_low_battery();
+        }
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         if !self.window.as_ref().is_some_and(|window| window.id() == id) { return; }
         match event {
             WindowEvent::CloseRequested => {
-                if self.tray.as_ref().is_some_and(|tray| tray.embedded) {
-                    self.surface = None;
-                    self.canvas = None;
-                    self.window = None;
-                    self.cursor = None;
-                    self.dragging_range = false;
+                if self.indicator == Indicator::XfcePanel {
+                    if self.closing_panel_window != Some(id) {
+                        self.closing_panel_window = Some(id);
+                        let proxy = self.proxy.clone();
+                        std::thread::spawn(move || {
+                            let visible = tray::xfce_panel_visible() == Some(true);
+                            let _ = proxy.send_event(AppEvent::CloseAfterPanelProbe(id, visible));
+                        });
+                    }
                 } else {
-                    event_loop.exit();
+                    self.close_window(event_loop, false);
                 }
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && !event.repeat => {
@@ -719,8 +1087,17 @@ impl ApplicationHandler<AppEvent> for App {
                     return;
                 }
                 if self.auxiliary.is_some() {
-                    if event.logical_key.as_ref() == Key::Named(NamedKey::Escape) {
-                        self.open_page(Page::Overview);
+                    match event.logical_key.as_ref() {
+                        Key::Named(NamedKey::Escape) => self.open_page(Page::Overview),
+                        Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowRight)
+                            if self.showing_display() && self.can_edit_brightness() =>
+                        {
+                            let level = self.backlight.device.as_ref().unwrap().percent();
+                            let increasing = event.logical_key.as_ref() == Key::Named(NamedKey::ArrowRight);
+                            self.set_brightness(if increasing { level.saturating_add(5) } else { level.saturating_sub(5) });
+                            if let Some(window) = &self.window { window.request_redraw(); }
+                        }
+                        _ => {}
                     }
                     return;
                 }
@@ -775,22 +1152,35 @@ impl ApplicationHandler<AppEvent> for App {
                     if self.dragging_range {
                         self.range_minutes = dashboard::slider_minutes(width, panel_x);
                     }
+                    if self.backlight.drag.is_some() {
+                        self.backlight.drag = Some(dashboard::brightness_percent(width, panel_x));
+                    }
                     let pointing = dashboard::sidebar_hit(x, y).is_some() || match self.auxiliary {
+                        _ if self.review.is_some() => dashboard::overlay_hit(panel_x, y).is_some(),
+                        Some(Page::Devices) => dashboard::device_hit(width, panel_x, y, self.device_tab,
+                            (self.can_edit_wifi(), self.can_edit_usb(), self.can_edit_abm()), self.tuning_view()).is_some()
+                            || (self.showing_display() && self.can_edit_brightness()
+                                && dashboard::brightness_hit(width, panel_x, y)),
                         Some(Page::About) => dashboard::github_hit(panel_x, y),
                         Some(Page::Appearance) => dashboard::appearance_hit(panel_x, y, self.xfce_panel_available, self.indicator).is_some(),
                         Some(_) => false,
-                        None if self.review.is_some() => dashboard::overlay_hit(panel_x, y).is_some(),
                         None if self.advanced => dashboard::click_target(width, panel_x, y, true).is_some()
                             || dashboard::source_hit(width, panel_x, y).is_some()
                             || dashboard::hits_refresh(width, panel_x, y)
                             || dashboard::epp_edit_hit(panel_x, y).is_some()
                             || dashboard::cap_edit_hit(panel_x, y).is_some()
-                            || (dashboard::hits_apply(panel_x, y) && !self.advanced_automatic_is_current()),
-                        None if self.profile.is_some() => self.apply_result.is_none()
-                            && dashboard::quick_mode_hit(width, panel_x, y).is_some(),
+                            || dashboard::profile_knob_hit(panel_x, y, self.tuning_cpu.as_ref().ok()).is_some()
+                            || (self.can_apply_mode() && dashboard::hits_apply(panel_x, y)
+                                && !self.advanced_automatic_is_current()),
+                        None if self.profile.is_some() => {
+                            (self.can_apply_mode() && dashboard::quick_mode_hit(width, panel_x, y).is_some())
+                                || dashboard::low_battery_hit(width, panel_x, y, &self.low_battery,
+                                    self.apply_result.is_some(), tlp_helper().is_some()).is_some()
+                        }
                         None => dashboard::navigation_hit(width, panel_x, y, false)
                             || (self.indicator == Indicator::Off && dashboard::tray_hit(width, panel_x, y))
-                            || self.dragging_range || dashboard::slider_hit(width, panel_x, y),
+                            || self.dragging_range || dashboard::slider_hit(width, panel_x, y)
+                            || dashboard::metric_hit(panel_x, y).is_some(),
                     };
                     window.set_cursor(if pointing { CursorIcon::Pointer } else { CursorIcon::Default });
                     window.request_redraw();
@@ -801,9 +1191,15 @@ impl ApplicationHandler<AppEvent> for App {
                 self.dragging_range = false;
                 if let Some(window) = &self.window { window.request_redraw(); }
             }
-            WindowEvent::Focused(false) |
+            WindowEvent::Focused(false) => {
+                self.dragging_range = false;
+                if self.backlight.drag.take().is_some() {
+                    if let Some(window) = &self.window { window.request_redraw(); }
+                }
+            }
             WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } => {
                 self.dragging_range = false;
+                if self.backlight.drag.is_some() { self.finish_brightness_drag(); }
             }
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
                 if let (Some((x, y)), Some(window)) = (self.cursor, &self.window) {
@@ -815,6 +1211,23 @@ impl ApplicationHandler<AppEvent> for App {
                     }
                     let x = x - f64::from(SIDEBAR_WIDTH);
                     match self.auxiliary {
+                        _ if self.review.is_some() => {
+                            if let Some(apply) = dashboard::overlay_hit(x, y) { self.finish_review(apply); }
+                        }
+                        Some(Page::Devices) => {
+                            if self.showing_display() && self.can_edit_brightness()
+                                && dashboard::brightness_hit(width, x, y)
+                            {
+                                self.backlight.drag = Some(dashboard::brightness_percent(width, x));
+                                self.backlight.message.clear();
+                                window.request_redraw();
+                                return;
+                            }
+                            if let Some(edit) = dashboard::device_hit(width, x, y, self.device_tab,
+                                (self.can_edit_wifi(), self.can_edit_usb(), self.can_edit_abm()), self.tuning_view()) {
+                                self.edit_device(edit);
+                            }
+                        }
                         Some(Page::About) => {
                             if dashboard::github_hit(x, y) {
                                 if let Ok(mut browser) = std::process::Command::new("xdg-open")
@@ -828,9 +1241,6 @@ impl ApplicationHandler<AppEvent> for App {
                             if let Some(edit) = dashboard::appearance_hit(x, y, self.xfce_panel_available, self.indicator) { self.edit_appearance(edit); }
                         }
                         Some(_) => {}
-                        None if self.review.is_some() => {
-                            if let Some(apply) = dashboard::overlay_hit(x, y) { self.finish_review(apply); }
-                        }
                         None if self.advanced => {
                             if dashboard::hits_refresh(width, x, y) {
                                 self.refresh_profiles();
@@ -838,6 +1248,8 @@ impl ApplicationHandler<AppEvent> for App {
                                 self.select_source(source);
                             } else if let Some(edit) = dashboard::epp_edit_hit(x, y) {
                                 self.edit_preset(edit);
+                            } else if let Some(edit) = dashboard::profile_knob_hit(x, y, self.tuning_cpu.as_ref().ok()) {
+                                self.edit_profile_knob(edit);
                             } else if let Some(edit) = dashboard::cap_edit_hit(x, y) {
                                 self.edit_cap(edit);
                             } else if dashboard::hits_apply(x, y) {
@@ -847,13 +1259,20 @@ impl ApplicationHandler<AppEvent> for App {
                             }
                         }
                         None if self.profile.is_some() => {
-                            if let Some(mode) = dashboard::quick_mode_hit(width, x, y) {
+                            if let Some(edit) = dashboard::low_battery_hit(width, x, y, &self.low_battery,
+                                self.apply_result.is_some(), tlp_helper().is_some())
+                            {
+                                self.edit_low_battery(edit);
+                            } else if let Some(mode) = dashboard::quick_mode_hit(width, x, y) {
                                 self.choose_quick_mode(mode, None);
                             }
                         }
                         None => {
                             if self.indicator == Indicator::Off && dashboard::tray_hit(width, x, y) {
                                 self.open_page(Page::Appearance);
+                            } else if let Some(metric) = dashboard::metric_hit(x, y) {
+                                self.history_metric = metric;
+                                window.request_redraw();
                             } else if dashboard::slider_hit(width, x, y) {
                                 self.dragging_range = true;
                                 self.range_minutes = dashboard::slider_minutes(width, x);
@@ -891,6 +1310,10 @@ impl ApplicationHandler<AppEvent> for App {
                     eprintln!("{message}");
                     self.apply_message = message;
                     self.apply_result = None;
+                    if self.auxiliary == Some(Page::Devices) {
+                        self.charge = Err("Battery status has not been checked.".into());
+                        self.refresh_devices();
+                    }
                     self.diagnostics = Some(self.read_diagnostics());
                     if self.advanced { self.refresh_cpu_ranges(); }
                 }
@@ -959,9 +1382,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut app = App {
         surface: None,
         window: None,
+        window_lock_path: instance.window_lock_path(),
+        panel_mode_path: instance.panel_mode_path(),
+        published_panel_mode: None,
+        window_lock: None,
         canvas: None,
         dashboard: Dashboard::new()?,
         snapshot: read_snapshot(),
+        package_power: package_power::PackagePower::default(),
         history: History::load(),
         next_sample: Instant::now(),
         error: None,
@@ -974,6 +1402,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         power_refresh_attempts: 1,
         cursor: None,
         range_minutes: 10,
+        history_metric: Metric::Power,
+        wifi: Err("Wi-Fi status has not been checked.".into()),
+        usb: Err("USB status has not been checked.".into()),
+        abm: Err("Adaptive backlight status has not been checked.".into()),
+        device_tab: dashboard::DeviceTab::Peripherals,
+        backlight: backlight::Control::default(),
+        tuning_cpu: Err("CPU status has not been checked.".into()),
+        charge: Err("Battery status has not been checked.".into()),
+        charge_draft: [None; 2],
         dragging_range: false,
         battery_transition: None,
         next_frame: Instant::now(),
@@ -982,11 +1419,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         appearance: Appearance::load(),
         apply_result: None,
         apply_message: String::new(),
+        low_battery: low_battery::LowBattery::load(),
+        resume_low_battery: request.mode().is_none(),
+        quit_after_low_battery: false,
         proxy,
         indicator,
         xfce_panel_available,
         xfce_panel_visible: None,
         xfce_panel_probe_pending: false,
+        closing_panel_window: None,
         tray: None,
         tray_generation: 0,
         tray_deadline: None,

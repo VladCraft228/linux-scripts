@@ -17,6 +17,7 @@ pub struct Presets {
     path: Option<PathBuf>,
     overrides: BTreeMap<String, &'static str>,
     limits: BTreeMap<String, u32>,
+    knobs: BTreeMap<String, String>,
 }
 
 fn setting_key(profile: Profile, source: PowerSource) -> String {
@@ -30,14 +31,15 @@ impl Presets {
             .filter(|path| path.is_absolute())
             .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
             .map(|path| path.join("vatra/profiles.conf"));
-        let (overrides, limits) = path.as_deref().map(Self::read).unwrap_or_default();
-        Self { path, overrides, limits }
+        let (overrides, limits, knobs) = path.as_deref().map(Self::read).unwrap_or_default();
+        Self { path, overrides, limits, knobs }
     }
 
-    fn read(path: &Path) -> (BTreeMap<String, &'static str>, BTreeMap<String, u32>) {
+    fn read(path: &Path) -> (BTreeMap<String, &'static str>, BTreeMap<String, u32>, BTreeMap<String, String>) {
         let mut overrides = BTreeMap::new();
         let mut limits = BTreeMap::new();
-        let Ok(content) = fs::read_to_string(path) else { return (overrides, limits) };
+        let mut knobs = BTreeMap::new();
+        let Ok(content) = fs::read_to_string(path) else { return (overrides, limits, knobs) };
         let values: BTreeMap<_, _> = content.lines().filter_map(|line| line.split_once('=')).collect();
         for source in PowerSource::ALL {
             for profile in Profile::ALL.into_iter().filter(|profile| profile.editable()) {
@@ -55,7 +57,17 @@ impl Presets {
                 }
             }
         }
-        (overrides, limits)
+        for source in PowerSource::ALL {
+            for profile in Profile::ALL {
+                for name in ["governor", "boost"] {
+                    let key = format!("{}.{name}", setting_key(profile, source));
+                    if let Some(value) = values.get(key.as_str()).filter(|value| valid_knob(name, value)) {
+                        knobs.insert(key, (*value).to_owned());
+                    }
+                }
+            }
+        }
+        (overrides, limits, knobs)
     }
 
     pub fn has_override(&self, profile: Profile, source: PowerSource) -> bool {
@@ -74,7 +86,7 @@ impl Presets {
             Some(value) => { overrides.insert(key, value); }
             None => { overrides.remove(&key); }
         }
-        self.save(&overrides, &self.limits)?;
+        self.save(&overrides, &self.limits, &self.knobs)?;
         self.overrides = overrides;
         Ok(())
     }
@@ -93,8 +105,37 @@ impl Presets {
             Some(value) => { limits.insert(key, value); }
             None => { limits.remove(&key); }
         }
-        self.save(&self.overrides, &limits)?;
+        self.save(&self.overrides, &limits, &self.knobs)?;
         self.limits = limits;
+        Ok(())
+    }
+
+    pub fn knob(&self, profile: Profile, source: PowerSource, name: &str) -> Option<&str> {
+        self.knobs.get(&format!("{}.{name}", setting_key(profile, source))).map(String::as_str)
+    }
+
+    pub fn has_knobs(&self, profile: Profile, source: PowerSource) -> bool {
+        ["governor", "boost"].into_iter().any(|name| self.knob(profile, source, name).is_some())
+    }
+
+    pub fn knob_arguments(&self, profile: Profile, source: PowerSource) -> impl Iterator<Item = String> + '_ {
+        ["governor", "boost"].into_iter().filter_map(move |name| {
+            self.knob(profile, source, name).map(|value| format!("--{name}-{}={value}", source.label()))
+        })
+    }
+
+    pub fn edit_knob(&mut self, profile: Profile, source: PowerSource, name: &str, value: Option<&str>) -> io::Result<()> {
+        if !matches!(name, "governor" | "boost") || value.is_some_and(|value| !valid_knob(name, value)) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let mut knobs = self.knobs.clone();
+        let key = format!("{}.{name}", setting_key(profile, source));
+        match value {
+            Some(value) => { knobs.insert(key, value.into()); }
+            None => { knobs.remove(&key); }
+        }
+        self.save(&self.overrides, &self.limits, &knobs)?;
+        self.knobs = knobs;
         Ok(())
     }
 
@@ -104,14 +145,16 @@ impl Presets {
         })
     }
 
-    fn save(&self, overrides: &BTreeMap<String, &'static str>, limits: &BTreeMap<String, u32>) -> io::Result<()> {
+    fn save(&self, overrides: &BTreeMap<String, &'static str>, limits: &BTreeMap<String, u32>,
+        knobs: &BTreeMap<String, String>) -> io::Result<()> {
         let path = self.path.as_deref().ok_or_else(|| io::Error::new(
             io::ErrorKind::NotFound, "No user configuration directory",
         ))?;
         let directory = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
         fs::create_dir_all(directory)?;
         let text: String = overrides.iter().map(|(key, value)| format!("{key}={value}\n"))
-            .chain(limits.iter().map(|(key, value)| format!("{key}.max_khz={value}\n"))).collect();
+            .chain(limits.iter().map(|(key, value)| format!("{key}.max_khz={value}\n")))
+            .chain(knobs.iter().map(|(key, value)| format!("{key}={value}\n"))).collect();
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
         let temporary = directory.join(format!(".profiles-{}-{stamp}", std::process::id()));
         use std::io::Write;
@@ -121,6 +164,15 @@ impl Presets {
             let _ = fs::remove_file(&temporary);
         }
         result
+    }
+}
+
+fn valid_knob(name: &str, value: &str) -> bool {
+    match name {
+        "boost" => matches!(value, "0" | "1"),
+        "governor" => value.len() <= 30 && value.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+            && value.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"_-".contains(&byte)),
+        _ => false,
     }
 }
 
@@ -201,22 +253,29 @@ mod tests {
     #[test]
     fn editing_and_resetting_preserve_independent_settings() {
         let path = env::temp_dir().join(format!("vatra-presets-{}", std::process::id()));
-        let mut presets = Presets { path: Some(path.clone()), overrides: BTreeMap::new(), limits: BTreeMap::new() };
+        let mut presets = Presets { path: Some(path.clone()), overrides: BTreeMap::new(), limits: BTreeMap::new(), knobs: BTreeMap::new() };
         presets.edit(Profile::Balanced, PowerSource::Battery, Some("balance_power")).unwrap();
         presets.edit(Profile::Custom, PowerSource::Ac, Some("performance")).unwrap();
         presets.edit_cap(Profile::Balanced, PowerSource::Battery, Some(2_500_000)).unwrap();
         presets.edit_cap(Profile::Custom, PowerSource::Ac, Some(3_200_000)).unwrap();
-        (presets.overrides, presets.limits) = Presets::read(&path);
+        presets.edit_knob(Profile::Automatic, PowerSource::Ac, "boost", Some("1")).unwrap();
+        presets.edit_knob(Profile::Balanced, PowerSource::Battery, "governor", Some("powersave")).unwrap();
+        (presets.overrides, presets.limits, presets.knobs) = Presets::read(&path);
         assert_eq!(presets.cap(Profile::Balanced, PowerSource::Battery), Some(2_500_000));
         assert_eq!(presets.cap(Profile::Balanced, PowerSource::Ac), None);
         assert_eq!(presets.cap(Profile::Custom, PowerSource::Ac), Some(3_200_000));
         assert!(!presets.has_override(Profile::Custom, PowerSource::Battery));
+        assert_eq!(presets.knob(Profile::Automatic, PowerSource::Ac, "boost"), Some("1"));
+        assert_eq!(presets.knob(Profile::Balanced, PowerSource::Battery, "governor"), Some("powersave"));
+        presets.edit_knob(Profile::Automatic, PowerSource::Ac, "boost", None).unwrap();
         presets.edit(Profile::Balanced, PowerSource::Battery, None).unwrap();
         presets.edit_cap(Profile::Custom, PowerSource::Ac, None).unwrap();
-        (presets.overrides, presets.limits) = Presets::read(&path);
+        (presets.overrides, presets.limits, presets.knobs) = Presets::read(&path);
         fs::remove_file(path).unwrap();
         assert!(!presets.has_override(Profile::Balanced, PowerSource::Battery));
         assert!(presets.has_override(Profile::Custom, PowerSource::Ac));
+        assert_eq!(presets.knob(Profile::Automatic, PowerSource::Ac, "boost"), None);
+        assert_eq!(presets.knob(Profile::Balanced, PowerSource::Battery, "governor"), Some("powersave"));
         assert_eq!(presets.cap(Profile::Balanced, PowerSource::Battery), Some(2_500_000));
         assert_eq!(presets.cap(Profile::Custom, PowerSource::Ac), None);
     }

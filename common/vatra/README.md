@@ -61,21 +61,28 @@ application and XFCE panel packages in one build artifact.
 
 ## Readings
 
-Vatra reads Linux sysfs every two seconds while the window is open. It selects
+Vatra reads Linux sysfs every two seconds while Vatra is running. It selects
 the first present system battery by sysfs name and summarizes the available CPU
 frequency policies. Missing sensor data appears as a dash or as unavailable.
 Charge start and stop thresholds are shown when the battery driver exposes
 them. Vatra displays these thresholds as read-only telemetry.
 
 Battery power comes from the driver or is calculated from voltage and current.
-The chart uses positive values for charging and negative values for discharging,
-with a rolling chart. Drag the range slider or use Left/Right in Overview
-to show the last 1–10 minutes. Recent readings are saved every 30 seconds
+In **Overview**, switch the history chart between **Power**, **Charge** and
+**Temperature**. Positive power means charging and negative power means
+discharging. Charge is shown in percent and temperature is shown in °C
+when the battery driver provides it. Hover over a reading to see its value
+and age. Drag the range slider or use Left/Right to show the last 1–10 minutes.
+Recent readings are saved every 30 seconds
 and on normal exit to `$XDG_STATE_HOME/vatra/battery-power.tsv` (by default,
 `~/.local/state/vatra/battery-power.tsv`). The chart leaves gaps for times
-when Vatra was closed or no sample was available. The runtime estimate uses the
+when Vatra was not running or no sample was available. Existing power-only
+history is still readable. The runtime estimate uses the
 latest discharge sample and can vary with load. These values describe the
-battery. CPU package power and power at the wall require separate measurements.
+battery. **CPU package · Average** in Overview is calculated from changes in
+readable RAPL package energy counters over the sampling interval. Package
+power is separate from battery power and wall power. The field shows
+Unavailable when the kernel does not expose readable package counters.
 
 Monitoring and profile previews run without root and do not require TLP.
 
@@ -112,6 +119,105 @@ external power. TLP still has to confirm the active source before Apply is
 available. Select **Refresh** or press R to refresh manually and follow the
 active source.
 
+## Low-battery Power Saver
+
+Open **Power modes**, choose a threshold (10–30%, in 5-point steps), and
+select **Turn on**. Authorize the TLP helper once for this Vatra session.
+Apply a regular Vatra mode first so TLP has saved EPP and CPU ceilings to
+restore on both AC and battery.
+
+While running on battery, Vatra enables temporary Power Saver at or below
+the threshold. It uses a supported power-saving EPP and limits the CPU to
+at most 60% of its configured frequency range above the minimum. An
+existing lower ceiling is respected. Vatra removes its temporary override
+when AC returns, the charge rises 5 points above the threshold, or the
+feature stops. Manual changes are available while protection is waiting
+for the threshold. The most recently applied profile is restored when
+temporary protection ends. During protection, Power modes shows the saved
+profile, live CPU ceiling and EPP. Manual changes pause until protection
+ends or you select **Turn off**.
+
+Vatra remembers whether protection is enabled and the selected threshold.
+Protection keeps running when the window is minimized to an active
+indicator. **Quit Vatra** stops it and keeps your preference for next launch. Vatra requests authorization again
+on restart. If authorization is cancelled, select **Retry** in **Power
+modes**. **Turn off** saves the disabled preference. If an interrupted
+helper leaves a temporary override, restarting protection recovers it.
+A reboot also expires the override.
+
+## Wi-Fi power saving
+
+Open **Devices** to see the live state of each Wi-Fi interface and the saved
+TLP settings for AC and battery. Select **On** or **Off** for either source
+to review the change. The optional control requires TLP 1.8 and `iw`.
+Vatra verifies the current adapter state after applying the setting. For the
+inactive source, TLP applies the saved setting when that source becomes active.
+
+Active NetworkManager Wi-Fi profiles must use the `Ignore` power-saving
+policy for TLP to control this setting. Saved profiles that are disconnected
+do not block changes. Devices names the first active conflicting profile. To assign that profile to TLP, use
+`nmcli connection modify id "PROFILE" 802-11-wireless.powersave 1`, with
+the connection profile name in place of PROFILE, then select **Refresh**.
+Devices also reports missing driver support and unavailable tools. Manual
+changes remain available while low-battery protection is waiting for the
+threshold.
+
+## CPU controls and charge thresholds
+
+In **Devices → CPU**, Vatra lists the governor choices common to the CPU
+policies and displays Boost when the driver provides a compatible control.
+Changes made in Devices go through review and verification. They affect
+the live controls until TLP reapplies its saved policy.
+
+In **Advanced**, choose a power source and a preset to save a governor
+and Boost policy separately for AC and battery. Review shows the governor and Boost for each power source beside EPP and
+the frequency ceiling, including settings left on **Keep current**. **Keep current** leaves
+that TLP setting alone when applying the preset. If a CPU driver exposes
+only per-policy Boost, the live switch in Devices remains available and
+the preset Boost control is unavailable with TLP 1.8. On AMD and Intel
+active P-state drivers, use Performance EPP with the performance governor.
+
+Enabling Boost in Devices preserves the saved CPU ceiling. Disabling Boost
+can lower the live ceiling if the driver does so.
+
+In **Devices → Battery**, use the buttons to draft charge thresholds, then
+select **Review thresholds**. Controls depend on the battery driver and the
+accepted values can vary by hardware. If TLP has configured thresholds,
+Vatra leaves ownership with TLP. Otherwise Vatra writes and reads back the
+supported kernel controls. Persistence across restarts depends on firmware.
+
+## USB autosuspend
+
+In **Devices**, **USB autosuspend** shows the saved TLP policy and reads
+the current kernel power policy of attached USB peripherals. Select **On**
+or **Off** to review a change, then authorize saving it. TLP 1.8 uses one
+USB policy for AC and battery and retains its configured device exclusions.
+Saving the policy leaves the live kernel settings alone. Restart to let
+Linux and TLP start connected peripherals with the updated policy.
+
+## Screen brightness
+
+Open **Devices → Display** for the built-in display brightness slider.
+Click or drag to the desired level and release to apply, or use Left and
+Right for five-point steps. Vatra uses the desktop session's logind
+backlight control and reads the driver level to reflect external changes,
+including brightness keys. A readable backlight interface and an authorized
+local session are required. The slider uses a nonzero minimum.
+
+## AMD adaptive backlight
+
+Open **Devices → Display** to see the live ABM level and the separate TLP
+levels for AC and battery. **Off** sets level 0. Levels 1–4 allow progressively
+more dimming to save power and can change color balance. The driver adapts
+the backlight to screen content. ABM does not set the desktop brightness
+slider. Vatra needs an
+internal AMD-driven panel that exposes the ABM control. If it cannot find
+exactly one compatible panel or verify TLP ownership, it shows the reason.
+
+Reviewing a level leaves the display alone. After authorization, Vatra
+verifies the level on the active power source. TLP takes care of the saved
+level when switching to the other power source.
+
 ## Apply CPU settings through TLP 1.8
 
 On Debian 13, the optional helper requires Python 3, TLP 1.8, systemd and
@@ -143,7 +249,8 @@ The quick modes also set a CPU frequency ceiling via TLP. Automatic and
 Performance use the full available range. Balanced and Power Saver use 80%
 and 60% of the range above the minimum, respectively. An existing lower TLP
 ceiling defines the maximum usable range. Vatra preserves the existing
-governor and minimum frequency; all modes still let the CPU scale with load.
+minimum frequency and any governor or Boost setting left on **Keep
+current**. The frequency range still allows the CPU to scale with load.
 Manual limits must be within the supported range and above the configured minimum.
 
 
@@ -161,11 +268,17 @@ Notification Area. On Debian/MX the legacy backend needs `python3-gi` and
 compatible tray host at runtime.
 
 The tray menu opens the dashboard, reviews TLP profiles, changes login
-startup, disables the tray, or quits Vatra. A tooltip shows battery telemetry
-and the active mode. Closing the window keeps Vatra running when a tray
-backend is available. If the host disappears and no replacement is ready,
-Vatra shows the dashboard and continues listening for a host. The separate
-**Vatra Panel** plugin can still be installed independently.
+startup, disables the tray, or quits Vatra. The tooltip shows battery
+percentage, charge or discharge state, power and an estimated time when
+the device supplies enough data. The system tray shows the active Vatra
+mode. Vatra Panel reads its battery estimates from UPower and shows the
+mode when the dashboard process is running. Closing the window minimizes Vatra to the tray
+or to **Vatra Panel** when the selected indicator is visible. Vatra sends
+a desktop notification. The same menu entry is **Open Vatra** while the
+dashboard is closed and **Quit Vatra** while it is open.
+Without an active indicator the window close exits Vatra.
+If the tray host disappears and no replacement is ready, Vatra shows
+the dashboard and continues listening for a host.
 
 ### Tray testing
 

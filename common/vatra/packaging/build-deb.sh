@@ -54,7 +54,7 @@ Priority: optional
 Architecture: $arch
 Maintainer: Linux Scripts <VladCraft228@users.noreply.github.com>
 Depends: ${detected#shlibs:Depends=}, fontconfig, libwayland-client0, libwayland-cursor0, libx11-6, libx11-xcb1, libxcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, libxrandr2
-Suggests: tlp, pkexec, python3, python3-gi, gir1.2-gtk-3.0
+Suggests: tlp, pkexec, iw, python3, python3-gi, gir1.2-gtk-3.0
 Homepage: https://github.com/VladCraft228/linux-scripts
 Description: Battery and CPU power dashboard
  Native Linux dashboard for battery readings, power history and CPU

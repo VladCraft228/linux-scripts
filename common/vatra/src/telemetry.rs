@@ -37,6 +37,7 @@ pub struct Battery {
     pub cycles: Option<f64>,
     pub temperature: Option<f64>,
     pub hours_remaining: Option<f64>,
+    pub hours_to_charge: Option<f64>,
     pub charge_start: Option<f64>,
     pub charge_end: Option<f64>,
 }
@@ -65,6 +66,20 @@ impl Battery {
             None
         };
 
+        let charge_end = threshold(path, "charge_control_end_threshold");
+        let hours_to_charge = (state.as_deref() == Some("Charging")).then(|| {
+            let target = charge_end.unwrap_or(100.0) / 100.0;
+            let calculate = |amount: Option<f64>, full: Option<f64>, rate: Option<f64>| {
+                let remaining = full?.mul_add(target, -amount?);
+                let rate = rate?;
+                (remaining > 0.0 && remaining.is_finite()).then(|| remaining / 1e6 / rate)
+                    .filter(|time| time.is_finite())
+            };
+            calculate(number(path, "energy_now"), number(path, "energy_full"), power.filter(|rate| *rate > 0.1))
+                .or_else(|| calculate(number(path, "charge_now"), number(path, "charge_full"),
+                    current.filter(|rate| *rate > 0.01)))
+        }).flatten();
+
         Self {
             name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
             state,
@@ -80,8 +95,9 @@ impl Battery {
             cycles: number(path, "cycle_count").filter(|n| *n >= 0.0),
             temperature: number(path, "temp").map(|n| n / 10.0),
             hours_remaining,
+            hours_to_charge,
             charge_start: threshold(path, "charge_control_start_threshold"),
-            charge_end: threshold(path, "charge_control_end_threshold"),
+            charge_end,
         }
     }
 
@@ -222,6 +238,12 @@ mod tests {
         assert_eq!(snapshot.external_power, Some(PowerSource::Battery));
         fs::write(charger.join("online"), "1").unwrap();
         assert_eq!(Snapshot::read(&root).external_power, Some(PowerSource::Ac));
+        fs::write(battery.join("status"), "Charging").unwrap();
+        fs::write(battery.join("energy_full"), "55000000").unwrap();
+        let charging = Snapshot::read(&root).battery.unwrap();
+        assert!((charging.hours_to_charge.unwrap() - 11.0 / 6.6).abs() < 1e-9);
+        fs::write(battery.join("energy_now"), "45000000").unwrap();
+        assert_eq!(Snapshot::read(&root).battery.unwrap().hours_to_charge, None);
         fs::remove_dir_all(&root).unwrap();
         assert_eq!(snapshot.epp, "balance_power");
         assert_eq!(snapshot.minimum, "412 MHz");
@@ -230,6 +252,7 @@ mod tests {
         assert!(battery.derived_power);
         assert!((battery.signed_power().unwrap() + 6.6).abs() < 1e-9);
         assert!((battery.hours_remaining.unwrap() - 5.0).abs() < 1e-9);
+        assert!(battery.hours_to_charge.is_none());
         assert_eq!(battery.cycles, None);
         assert_eq!(battery.charge_start, None);
         assert_eq!(battery.charge_end, Some(80.0));
