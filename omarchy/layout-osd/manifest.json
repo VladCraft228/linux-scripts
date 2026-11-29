@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
   "id": "vladcraft228.layout-osd",
-  "name": "Layout OSD",
+  "name": "Mova Layout OSD",
   "version": "0.1.4",
   "author": "Vladyslav Havryliuk",
-  "description": "A centered keyboard layout and Caps Lock indicator for Omarchy.",
+  "description": "Shows a popup when the keyboard layout or Caps Lock state changes.",
   "kinds": ["service"],
   "entryPoints": { "service": "LayoutOsd.qml" }
 }

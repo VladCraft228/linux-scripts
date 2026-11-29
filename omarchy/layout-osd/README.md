@@ -1,4 +1,4 @@
-# Layout OSD for Omarchy
+# Mova Layout OSD
 
 A native Omarchy shell plugin based on [Layout OSD for XFCE](https://github.com/VladCraft228/linux-scripts/tree/main/xfce/layout-osd). It shows a small centered popup on the focused monitor when the keyboard layout or Caps Lock changes. The popup uses the active theme and leaves clicks and keyboard focus with the application below it.
 
