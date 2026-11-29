@@ -6,7 +6,11 @@ A native Omarchy shell plugin based on [Layout OSD for XFCE](https://github.com/
 
 Omarchy 4 with Quickshell shell plugins and Hyprland. The plugin uses the bundled `hyprctl`; no extra packages or elevated permissions are needed. It tracks Hyprland XKB layouts. Input methods that change their state independently of XKB do not trigger layout popups.
 
-Layout changes arrive over Hyprland IPC. Caps Lock is read from the per-keyboard `capsLock` value in `hyprctl -j devices` once per second, since Hyprland does not send a Caps Lock event there. A new keyboard establishes its Caps Lock baseline silently. The OSD stays visible for 800 ms after the latest change.
+Layout changes arrive over Hyprland IPC. Layout and Caps Lock changes are also
+detected from the same per-keyboard snapshot, read directly from Hyprland's
+local command socket every 80 ms. If the socket is unavailable, the plugin
+uses `hyprctl -j devices` every 250 ms. New keyboards establish their baseline
+silently. The OSD stays visible for 650 ms.
 
 ## Install
 
@@ -29,13 +33,24 @@ omarchy plugin validate . &&
   omarchy plugin enable vladcraft228.layout-osd
 ```
 
-Use the local copy command for a fresh installation. To verify it, switch between two configured keyboard layouts and press Caps Lock twice, at least a second apart. On a multi-monitor setup, focus the second monitor and repeat. The window beneath should retain focus and receive clicks while the OSD is visible.
+To update an existing installation from this directory:
+
+```bash
+cp -- manifest.json LayoutOsd.qml Layouts.js README.md LICENSE \
+  "$HOME/.config/omarchy/plugins/vladcraft228.layout-osd/" &&
+  omarchy restart shell
+```
+
+To verify it, switch between two configured keyboard layouts and press Caps Lock twice, about half a second apart. On a multi-monitor setup, focus the second monitor and repeat. The window beneath should retain focus and receive clicks while the OSD is visible.
 
 ## Remove
 
 ```bash
 omarchy plugin remove vladcraft228.layout-osd
 ```
+
+If you installed the optional Caps Lock binding from 0.1.2, remove its
+`vladcraft228.layout-osd.caps-lock` line and run `hyprctl reload`.
 
 ## License
 

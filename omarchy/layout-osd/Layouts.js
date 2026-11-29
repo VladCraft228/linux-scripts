@@ -56,6 +56,15 @@ function keyboardSnapshot(output) {
     && keyboard.active_keymap.length > 0 && keyboard.active_keymap.length <= 160);
 }
 
+function layoutChange(previous, keyboards) {
+  const changed = keyboards.filter(keyboard =>
+    previous.has(keyboard.name) && previous.get(keyboard.name) !== keyboard.active_keymap);
+  return {
+    states: new Map(keyboards.map(keyboard => [keyboard.name, keyboard.active_keymap])),
+    changed: changed.find(keyboard => keyboard.main) || changed[0] || null
+  };
+}
+
 function capsChange(previous, keyboards) {
   const current = keyboards.filter(keyboard => typeof keyboard.capsLock === "boolean");
   const changed = current.filter(keyboard =>

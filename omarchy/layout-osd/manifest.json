@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "vladcraft228.layout-osd",
   "name": "Layout OSD",
-  "version": "0.1.0",
+  "version": "0.1.4",
   "author": "Vladyslav Havryliuk",
   "description": "A centered keyboard layout and Caps Lock indicator for Omarchy.",
   "kinds": ["service"],
