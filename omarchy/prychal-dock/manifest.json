@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "id": "vladcraft228.prychal-dock",
+  "name": "Prychal Dock",
+  "version": "0.1.31",
+  "author": "Vladyslav Havryliuk",
+  "license": "MIT",
+  "description": "An application dock with pinned apps, window previews, and edge reveal for Omarchy.",
+  "kinds": ["service"],
+  "entryPoints": { "service": "Dock.qml" }
+}

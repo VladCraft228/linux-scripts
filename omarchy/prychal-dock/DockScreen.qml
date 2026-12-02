@@ -1,0 +1,802 @@
+import QtQuick
+import QtQuick.Controls
+import Quickshell
+import Quickshell.Hyprland
+import Quickshell.Wayland
+import qs.Commons as Commons
+import "DockModel.js" as Model
+
+PanelWindow {
+  id: panel
+
+  required property var dock
+  readonly property var monitor: screen ? Hyprland.monitors.values.find(output => output.name === screen.name) : null
+  readonly property var workspace: monitor ? monitor.activeWorkspace : null
+  readonly property var visibleWorkspaces: {
+    if (!workspace)
+      return [];
+    const special = monitor.lastIpcObject.specialWorkspace;
+    return special && special.id !== 0 ? [workspace.id, special.id] : [workspace.id];
+  }
+  readonly property int iconSize: dock.preferences.iconSize
+  readonly property int iconInset: 8
+  readonly property int launchLift: 9
+  readonly property int slotSize: iconSize + dock.preferences.spacing
+  readonly property string side: dock.preferences.position
+  readonly property bool vertical: side === "left" || side === "right"
+  readonly property bool nearEdge: side === "left" || side === "top"
+  readonly property bool fullscreen: !!(workspace && workspace.hasFullscreen)
+  readonly property bool autoHide: dock.preferences.autoHide
+  readonly property bool reservesSpace: !autoHide && dock.preferences.reserveSpace
+  readonly property int inset: {
+    const reserved = monitor && monitor.lastIpcObject.reserved;
+    const index = ["left", "top", "right", "bottom"].indexOf(side);
+    return dock.preferences.bottomOffset + (reservesSpace || fullscreen || !reserved ? 0 : (reserved[index] || 0));
+  }
+  readonly property var dockBounds: Model.edgeRect(side, screen ? screen.width : 0, screen ? screen.height : 0,
+    shelf.length, shelf.baseThickness, inset)
+  readonly property var visibleClients: monitor && dock.preferences.autoHide && !fullscreen
+    ? Model.visibleClients(Hyprland.toplevels.values, visibleWorkspaces, monitor.id) : []
+  readonly property bool obstructed: visibleClients.length > 0 && (dock.preferences.autoHideMode === "workspace"
+    || Model.dockObstructed(visibleClients, {x: monitor.x + dockBounds.x, y: monitor.y + dockBounds.y,
+      width: dockBounds.width, height: dockBounds.height}))
+  readonly property bool interacting: edgeHover.hovered || shelfHover.hovered || popoverHover.hovered
+    || desktopDrop.containsDrag || gridDrag || dragging
+  readonly property bool heldOpen: interacting || (dock.settingsOpen && Hyprland.focusedMonitor === monitor)
+  readonly property bool wanted: !autoHide || (fullscreen ? interacting : (!obstructed || heldOpen))
+  property bool revealed: true
+  readonly property bool dragging: dragKey !== ""
+  property string dragKey: ""
+  property real dragDistance: 0
+  property bool dragInside: false
+  property var dragOrder: []
+  property string fileHoverKey: ""
+  property int dropIndex: -1
+  property int gridDropIndex: -1
+  property bool gridDrag: false
+  readonly property int insertionIndex: gridDrag ? gridDropIndex : dropIndex
+  property bool launcherDrop: false
+  property string hoverKey: ""
+  property int hoverIndex: -1
+  property string popupKey: ""
+  property string popupMode: ""
+  property real popupCenter: vertical ? height / 2 : width / 2
+  readonly property var popupApp: dock.apps.find(app => app.key === popupKey) || null
+
+  color: "transparent"
+  anchors {
+    left: !panel.vertical || panel.side === "left"
+    right: !panel.vertical || panel.side === "right"
+    top: panel.vertical || panel.side === "top"
+    bottom: panel.vertical || panel.side === "bottom"
+  }
+  implicitWidth: Math.min(screen ? screen.width : 430, 430)
+  implicitHeight: Math.min(screen ? screen.height : 385, 385)
+  visible: !!screen
+  // -1 lets the floating dock draw over reserved edges. A positive zone reserves
+  // only the shelf and its gap, independent of the popup surface height.
+  exclusiveZone: reservesSpace ? shelf.reservedThickness + dock.preferences.bottomOffset : -1
+  WlrLayershell.namespace: "prychal-dock"
+  WlrLayershell.layer: WlrLayer.Overlay
+  WlrLayershell.keyboardFocus: dragging ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
+  Component.onCompleted: revealed = wanted
+
+  mask: Region {
+    Region { item: panel.revealed ? shelf : null }
+    Region { item: panel.autoHide ? edge : null }
+    Region { item: popover.visible && !popover.showLabel ? popover : null }
+  }
+
+  function motionDuration(ms) {
+    return typeof Commons.Style.duration === "function" ? Commons.Style.duration(ms) : ms;
+  }
+
+  onWantedChanged: {
+    if (wanted) {
+      hideDelay.stop();
+      revealed = true;
+    } else if (revealed) {
+      hideDelay.restart();
+    }
+  }
+  onObstructedChanged: {
+    if (autoHide && obstructed && !heldOpen && !fullscreen) {
+      hideDelay.stop();
+      revealed = false;
+    }
+  }
+  onFullscreenChanged: {
+    if (fullscreen && autoHide) {
+      finishDrag(false);
+      hideDelay.stop();
+      closePopup();
+      revealed = edgeHover.hovered;
+    } else if (wanted) {
+      revealed = true;
+    }
+  }
+  onSideChanged: {
+    finishDrag(false);
+    closePopup();
+  }
+  onPopupModeChanged: popupScroller.contentY = 0
+
+  function finishDrag(commit) {
+    const order = dragOrder;
+    const shouldCommit = dragging && commit && dragInside && dock.apps.some(app => app.key === dragKey);
+    dragKey = "";
+    dragOrder = [];
+    dragDistance = 0;
+    dragInside = false;
+    if (shouldCommit)
+      dock.commitOrder(order);
+  }
+
+  function checkDrag(point) {
+    const local = shelf.mapFromItem(panel.contentItem, point.x, point.y);
+    dragInside = shelf.contains(local);
+    const axis = vertical ? point.y : point.x;
+    const along = appRow.mapFromItem(panel.contentItem, point.x, point.y);
+    const target = Math.max(0, Math.min(dragOrder.length - 1,
+      Math.floor((vertical ? along.y : along.x) / slotSize)));
+    const original = dock.apps.findIndex(app => app.key === dragKey);
+    dragDistance = Math.max(-original * slotSize,
+      Math.min((dragOrder.length - original - 1) * slotSize, axis - pressAxis));
+    if (dragInside)
+      dragOrder = Model.moveApp(dragOrder, dragKey, target);
+  }
+
+  property real pressAxis: 0
+
+  function updateGridDrag(x, y) {
+    if (!screen || !dock.settingsReady)
+      return -1;
+    gridDrag = true;
+    closePopup();
+    const bank = Model.edgeRect(side, screen.width, screen.height, shelf.length, shelf.thickness, inset);
+    if (x < bank.x || x >= bank.x + bank.width || y < bank.y || y >= bank.y + bank.height) {
+      gridDropIndex = -1;
+      return -1;
+    }
+    const local = appRow.mapFromItem(contentItem,
+      side === "right" ? x - (screen.width - width) : x,
+      side === "bottom" ? y - (screen.height - height) : y);
+    gridDropIndex = Math.max(0, Math.min(dock.apps.length,
+      Math.round((vertical ? local.y : local.x) / slotSize)));
+    return gridDropIndex;
+  }
+
+  function clearGridDrag() {
+    gridDropIndex = -1;
+    gridDrag = false;
+  }
+
+  function trackFileDrag(event) {
+    const paths = Model.localDropPaths(event.urls || []);
+    const launches = Model.desktopDropPaths(paths);
+    launcherDrop = paths.length > 0 && paths.length === event.urls.length
+      && paths.length <= 8 && paths.length === launches.length;
+    const point = appRow.mapFromItem(desktopDrop, event.x, event.y);
+    const axis = vertical ? point.y : point.x;
+    dropIndex = launcherDrop ? Math.max(0, Math.min(dock.apps.length, Math.round(axis / slotSize))) : -1;
+    const slot = dock.apps[Math.floor(axis / slotSize)];
+    const onShelf = shelf.contains(shelf.mapFromItem(desktopDrop, event.x, event.y));
+    const key = !launcherDrop && onShelf && slot && slot.windows.length ? slot.key : "";
+    if (key === fileHoverKey)
+      return;
+    fileHoverKey = key;
+    if (key)
+      fileHoverDelay.restart();
+    else
+      fileHoverDelay.stop();
+  }
+
+  function clearFileDrag() {
+    fileHoverKey = "";
+    dropIndex = -1;
+    launcherDrop = false;
+    fileHoverDelay.stop();
+  }
+
+  Timer {
+    id: fileHoverDelay
+    interval: 550
+    onTriggered: {
+      const app = panel.dock.apps.find(item => item.key === panel.fileHoverKey);
+      if (app && app.windows.length) {
+        const window = app.windows.find(item => item.screens.includes(panel.screen)) || app.windows[0];
+        panel.dock.activate(window, panel.monitor ? panel.monitor.id : -1);
+      }
+    }
+  }
+
+  function closePopup() {
+    hoverDelay.stop();
+    popupMode = "";
+    popupKey = "";
+  }
+
+  function popupCoordinate(slot) {
+    const center = slot.mapToItem(panel.contentItem, slot.width / 2, slot.height / 2);
+    return vertical ? center.y : center.x;
+  }
+
+  function openPopup(mode, app, center) {
+    popupKey = app ? app.key : "";
+    popupCenter = center;
+    popupMode = mode;
+  }
+
+  function maybeClosePopup() {
+    if (!shelfHover.hovered && !popoverHover.hovered) {
+      hoverKey = "";
+      hoverIndex = -1;
+      closePopup();
+    }
+  }
+
+  Timer {
+    id: hideDelay
+    interval: panel.dock.preferences.hideDelay
+    onTriggered: panel.revealed = panel.wanted
+  }
+
+  Timer {
+    id: popupGrace
+    interval: 240
+    onTriggered: panel.maybeClosePopup()
+  }
+
+  Timer {
+    id: hoverDelay
+    property string appKey
+    property real center
+    interval: 350
+    onTriggered: {
+      const app = panel.dock.apps.find(item => item.key === appKey);
+      if (app && panel.hoverKey === appKey && shelfHover.hovered) {
+        const mode = panel.dock.preferences.previews && app.windows.length ? "preview" : "label";
+        panel.openPopup(mode, app, center);
+      }
+    }
+  }
+
+  // Hyprland does not emit continuous coordinates during a floating move.
+  // Keep the faster cadence on the focused monitor in overlap mode only.
+  Timer {
+    interval: panel.visibleClients.some(client => client.lastIpcObject.floating) ? 120 : 700
+    running: panel.dock.preferences.autoHideMode === "overlap"
+      && Hyprland.focusedMonitor === panel.monitor
+      && panel.visibleClients.length > 0
+    repeat: true
+    onTriggered: Hyprland.refreshToplevels()
+  }
+
+  Item {
+    id: edge
+    readonly property var geometry: Model.edgeRect(panel.side, parent.width, parent.height, shelf.length,
+      panel.revealed ? panel.inset + 4 : 4, 0)
+    x: geometry.x
+    y: geometry.y
+    width: geometry.width
+    height: geometry.height
+
+    HoverHandler { id: edgeHover }
+  }
+
+  Item {
+    id: shelf
+    readonly property int baseThickness: panel.iconSize + 18
+    readonly property int reservedThickness: Model.reservedDockThickness(panel.iconSize,
+      panel.dock.preferences.magnification, panel.iconInset, panel.launchLift, baseThickness)
+    readonly property int thickness: Math.max(baseThickness + 31, reservedThickness)
+    readonly property int length: Math.min(Math.max(84, (panel.vertical ? parent.height : parent.width) - 24),
+      Math.max(106, panel.dock.apps.length * panel.slotSize + 34))
+    property real hiddenProgress: panel.revealed ? 0 : 1
+    readonly property var geometry: Model.edgeRect(panel.side, parent.width, parent.height, length,
+      thickness, panel.inset - hiddenProgress * (thickness + panel.inset))
+    width: geometry.width
+    height: geometry.height
+    x: geometry.x
+    y: geometry.y
+
+    Behavior on hiddenProgress {
+      NumberAnimation {
+        duration: panel.motionDuration(panel.dock.preferences.animationDuration)
+        easing.type: Easing.InOutQuad
+      }
+    }
+
+    HoverHandler {
+      id: shelfHover
+      onHoveredChanged: if (!hovered) popupGrace.restart()
+    }
+
+    Rectangle {
+      id: shelfBackground
+      readonly property color backgroundTone: panel.dock.preferences.backgroundColor ?? Commons.Color.background
+      readonly property color borderTone: panel.dock.preferences.borderColor ?? Commons.Color.foreground
+      width: panel.vertical ? shelf.baseThickness : shelf.width
+      height: panel.vertical ? shelf.height : shelf.baseThickness
+      x: panel.side === "right" ? shelf.width - width : 0
+      y: panel.side === "bottom" ? shelf.height - height : 0
+      radius: panel.dock.preferences.cornerRadius ?? Math.max(16, Commons.Style.cornerRadius)
+      color: Commons.Util.alpha(backgroundTone, panel.dock.preferences.opacity / 100)
+      border.width: panel.dock.preferences.borderEnabled ? panel.dock.preferences.borderWidth : 0
+      border.color: Commons.Util.alpha(borderTone, panel.dock.preferences.borderOpacity / 100)
+    }
+
+    Flickable {
+      id: strip
+      anchors {
+        fill: parent
+        leftMargin: panel.side === "right" ? 0 : 8
+        rightMargin: panel.side === "left" ? 0 : 8
+        topMargin: panel.side === "bottom" ? 0 : 8
+        bottomMargin: panel.side === "top" ? 0 : 8
+      }
+      contentWidth: panel.vertical ? width : appRow.width
+      contentHeight: panel.vertical ? appRow.height : height
+      boundsBehavior: Flickable.StopAtBounds
+      flickableDirection: panel.vertical ? Flickable.VerticalFlick : Flickable.HorizontalFlick
+      interactive: panel.vertical ? contentHeight > height : contentWidth > width
+      clip: interactive
+
+      WheelHandler {
+        onWheel: event => {
+          const delta = event.angleDelta.x || event.angleDelta.y;
+          if (strip.interactive && delta) {
+            if (panel.vertical)
+              strip.contentY = Math.max(0, Math.min(strip.contentHeight - strip.height, strip.contentY - delta / 2));
+            else
+              strip.contentX = Math.max(0, Math.min(strip.contentWidth - strip.width, strip.contentX - delta / 2));
+            event.accepted = true;
+          }
+        }
+      }
+
+      Rectangle {
+        readonly property real axis: Math.max(1, Math.min((panel.vertical ? strip.height : strip.width) - 2,
+          (panel.vertical ? appRow.y - strip.contentY : appRow.x - strip.contentX) + panel.insertionIndex * panel.slotSize))
+        parent: strip
+        z: 10
+        visible: panel.insertionIndex >= 0
+        x: panel.vertical ? (strip.width - width) / 2 : axis
+        y: panel.vertical ? axis : (strip.height - height) / 2
+        width: panel.vertical ? panel.iconSize : 2
+        height: panel.vertical ? 2 : panel.iconSize
+        radius: 1
+        color: Commons.Color.accent
+      }
+
+      Grid {
+        id: appRow
+        columns: panel.vertical ? 1 : Math.max(1, panel.dock.apps.length)
+        x: panel.vertical ? 0 : Math.max(0, (strip.width - width) / 2)
+        y: panel.vertical ? Math.max(0, (strip.height - height) / 2) : 0
+
+        Repeater {
+          model: panel.dock.apps
+
+          Item {
+            id: slot
+            required property var modelData
+            required property int index
+            property real pressPosition: 0
+            readonly property bool dragged: panel.dragKey === modelData.key
+            readonly property int dragTarget: panel.dragOrder.indexOf(modelData.key)
+            readonly property real shift: dragged ? panel.dragDistance
+              : dragTarget < 0 ? 0 : (dragTarget - index) * panel.slotSize
+            Component.onDestruction: if (dragged) panel.finishDrag(false)
+            property bool moved: false
+            readonly property int distance: panel.hoverIndex < 0 ? 3 : Math.abs(index - panel.hoverIndex)
+            readonly property bool active: modelData.settings ? panel.dock.settingsOpen && panel.dock.settingsActive
+              : modelData.windows.some(window => window.activated)
+            z: dragged ? 10 : distance < 3 ? 3 - distance : 0
+            width: panel.vertical ? strip.width : panel.slotSize
+            height: panel.vertical ? panel.slotSize : strip.height
+
+            HoverHandler {
+              id: slotHover
+              onHoveredChanged: {
+                if (!hovered) {
+                  if (panel.hoverKey === slot.modelData.key && panel.popupMode === "label")
+                    panel.closePopup();
+                  return;
+                }
+                if (panel.dragging || desktopDrop.containsDrag || panel.popupMode === "menu")
+                  return;
+                panel.hoverKey = slot.modelData.key;
+                panel.hoverIndex = slot.index;
+                panel.closePopup();
+                hoverDelay.appKey = slot.modelData.key;
+                hoverDelay.center = panel.popupCoordinate(slot);
+                hoverDelay.restart();
+              }
+            }
+
+            Item {
+              anchors.fill: parent
+
+              transform: Translate {
+                x: panel.vertical ? 0 : slot.shift
+                y: panel.vertical ? slot.shift : 0
+                Behavior on x { enabled: !slot.dragged; NumberAnimation { duration: panel.motionDuration(120) } }
+                Behavior on y { enabled: !slot.dragged; NumberAnimation { duration: panel.motionDuration(120) } }
+              }
+
+              Image {
+                id: appIcon
+                property real lift: 0
+                readonly property real offset: panel.nearEdge ? lift : -lift
+                x: panel.vertical ? (panel.nearEdge ? panel.iconInset : slot.width - width - panel.iconInset) + offset : (slot.width - width) / 2
+                y: panel.vertical ? (slot.height - height) / 2 : (panel.nearEdge ? panel.iconInset : slot.height - height - panel.iconInset) + offset
+                width: panel.iconSize
+                height: width
+                source: panel.dock.iconFor(slot.modelData)
+                sourceSize.width: 96
+                sourceSize.height: 96
+                fillMode: Image.PreserveAspectFit
+                transformOrigin: ({bottom: Item.Bottom, top: Item.Top, left: Item.Left, right: Item.Right})[panel.side]
+                scale: Model.magnifiedScale(slot.distance, panel.dock.preferences.magnification,
+                  panel.dock.preferences.neighborMagnification)
+                Behavior on scale { NumberAnimation { duration: panel.motionDuration(120); easing.type: Easing.OutCubic } }
+
+                SequentialAnimation on lift {
+                  running: !panel.dragging && panel.motionDuration(1) > 0
+                    && panel.dock.startingApps.has(slot.modelData.key)
+                  loops: Animation.Infinite
+                  NumberAnimation { from: 0; to: panel.launchLift; duration: 155; easing.type: Easing.OutQuad }
+                  NumberAnimation { to: 0; duration: 245; easing.type: Easing.InQuad }
+                  onStopped: appIcon.lift = 0
+                }
+
+                Rectangle {
+                  anchors { top: parent.top; right: parent.right }
+                  visible: windowCount.text !== ""
+                  width: Math.max(height, windowCount.implicitWidth + 8)
+                  height: 16
+                  radius: height / 2
+                  color: Commons.Color.background
+                  border.color: Commons.Util.alpha(Commons.Color.foreground, 0.55)
+
+                  Text {
+                    id: windowCount
+                    anchors.centerIn: parent
+                    text: Model.windowCountLabel(slot.modelData.windows.length)
+                    color: Commons.Color.foreground
+                    font.family: Commons.Style.font.family
+                    font.pixelSize: 10
+                    font.bold: true
+                  }
+                }
+              }
+
+              Rectangle {
+                readonly property string style: panel.dock.preferences.indicatorStyle
+                visible: (slot.modelData.settings || slot.modelData.windows.length > 0) && style !== "hidden"
+                readonly property int length: style === "line" ? (slot.active ? 21 : 10)
+                  : style === "pill" ? (slot.active ? 17 : 5) : thickness
+                readonly property int thickness: style === "line" ? 2 : style === "pill" ? 4 : slot.active ? 7 : 5
+                width: panel.vertical ? thickness : length
+                height: panel.vertical ? length : thickness
+                x: panel.vertical ? (panel.nearEdge ? 1 : slot.width - width - 1) : (slot.width - width) / 2
+                y: panel.vertical ? (slot.height - height) / 2 : (panel.nearEdge ? 1 : slot.height - height - 1)
+                radius: style === "square" || style === "line" ? 0 : thickness / 2
+                color: slot.active ? (panel.dock.preferences.activeColor ?? Commons.Color.accent)
+                  : (panel.dock.preferences.runningColor ?? Commons.Util.alpha(Commons.Color.foreground, 0.55))
+              }
+            }
+
+            MouseArea {
+              id: iconMouse
+              anchors.fill: parent
+              acceptedButtons: Qt.LeftButton | Qt.RightButton
+              preventStealing: true
+              Keys.onEscapePressed: if (slot.dragged) panel.finishDrag(false)
+              onPressed: mouse => {
+                slot.pressPosition = panel.vertical ? mouse.y : mouse.x;
+                slot.moved = false;
+              }
+              onPositionChanged: mouse => {
+                if (slot.modelData.settings)
+                  return;
+                const position = panel.vertical ? mouse.y : mouse.x;
+                if ((pressedButtons & Qt.LeftButton) && !slot.moved && Math.abs(position - slot.pressPosition) > 9) {
+                  slot.moved = true;
+                  const origin = slot.mapToItem(panel.contentItem,
+                    panel.vertical ? mouse.x : slot.pressPosition, panel.vertical ? slot.pressPosition : mouse.y);
+                  panel.pressAxis = panel.vertical ? origin.y : origin.x;
+                  panel.dragOrder = panel.dock.apps.map(app => app.key);
+                  panel.dragKey = slot.modelData.key;
+                  panel.hoverIndex = -1;
+                  panel.closePopup();
+                  iconMouse.forceActiveFocus();
+                }
+                if (slot.dragged)
+                  panel.checkDrag(slot.mapToItem(panel.contentItem, mouse.x, mouse.y));
+              }
+              onReleased: mouse => {
+                if (slot.dragged) {
+                  panel.checkDrag(slot.mapToItem(panel.contentItem, mouse.x, mouse.y));
+                  panel.finishDrag(true);
+                }
+              }
+              onCanceled: if (slot.dragged) panel.finishDrag(false)
+              onClicked: mouse => {
+                if (slot.moved)
+                  return;
+                if (mouse.button === Qt.RightButton) {
+                  panel.openPopup("menu", slot.modelData, panel.popupCoordinate(slot));
+                } else {
+                  panel.closePopup();
+                  panel.dock.primaryClick(slot.modelData, panel.screen, panel.monitor ? panel.monitor.id : -1);
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // The input mask exposes only the edge and the shelf. Expanding this one
+  // drop area keeps the drag alive as it crosses the gap between them.
+  DropArea {
+    id: desktopDrop
+    x: panel.revealed ? Math.min(edge.x, shelf.x) : edge.x
+    y: panel.revealed ? Math.min(edge.y, shelf.y) : edge.y
+    width: panel.revealed ? Math.max(edge.x + edge.width, shelf.x + shelf.width) - x : edge.width
+    height: panel.revealed ? Math.max(edge.y + edge.height, shelf.y + shelf.height) - y : edge.height
+    enabled: panel.dock.settingsReady
+    onEntered: drag => {
+      drag.accepted = drag.hasUrls && Model.localDropPaths(drag.urls).length > 0;
+      if (drag.accepted) {
+        panel.closePopup();
+        panel.trackFileDrag(drag);
+      }
+    }
+    onPositionChanged: drag => panel.trackFileDrag(drag)
+    onExited: panel.clearFileDrag()
+    onDropped: drop => {
+      panel.trackFileDrag(drop);
+      const before = panel.dock.apps[panel.dropIndex];
+      if (panel.launcherDrop
+          && panel.dock.addDesktopPins(Model.localDropPaths(drop.urls), before ? before.key : ""))
+        drop.accept(Qt.CopyAction);
+      panel.clearFileDrag();
+    }
+  }
+
+  Rectangle {
+    id: popover
+    readonly property bool showMenu: panel.popupMode === "menu" && panel.popupApp !== null
+    readonly property bool showPreview: panel.dock.preferences.previews
+      && panel.popupMode === "preview" && panel.popupApp && panel.popupApp.windows.length > 0
+    readonly property bool showLabel: panel.popupMode === "label" && panel.popupApp !== null
+    readonly property string appName: panel.popupApp ? Model.appLabel(panel.popupApp) : ""
+    readonly property real depth: Math.max(0, (panel.vertical ? parent.width : parent.height)
+      - shelf.thickness - panel.inset + 19)
+    visible: panel.revealed && (showLabel || showPreview || showMenu)
+    width: Math.min(Math.max(0, panel.vertical ? depth : parent.width - 16),
+      showLabel ? Math.min(224, tooltipMetrics.advanceWidth + 20) : showPreview ? 304 : 216)
+    height: Math.min(panel.vertical ? Math.max(0, parent.height - 16) : depth,
+      showLabel ? tooltipText.implicitHeight + 12 : popupScroller.contentHeight + 14)
+    x: panel.vertical ? (panel.nearEdge ? shelf.x + shelf.width - 19 : shelf.x + 19 - width)
+      : Math.max(8, Math.min(parent.width - width - 8, panel.popupCenter - width / 2))
+    y: panel.vertical ? Math.max(8, Math.min(parent.height - height - 8, panel.popupCenter - height / 2))
+      : (panel.nearEdge ? shelf.y + shelf.height - 19 : shelf.y + 19 - height)
+    color: showMenu ? Commons.Color.menu.background : Commons.Color.background
+    radius: showMenu ? 0 : Math.max(12, Commons.Style.cornerRadius)
+    border.color: showMenu ? Commons.Color.menu.border : Commons.Util.alpha(Commons.Color.foreground, 0.3)
+
+    HoverHandler {
+      id: popoverHover
+      enabled: !popover.showLabel
+      onHoveredChanged: if (!hovered) popupGrace.restart()
+    }
+
+    TextMetrics {
+      id: tooltipMetrics
+      text: popover.appName
+      font: tooltipText.font
+    }
+
+    Text {
+      id: tooltipText
+
+      anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: 10 }
+      visible: popover.showLabel
+      text: popover.appName
+      textFormat: Text.PlainText
+      elide: Text.ElideRight
+      horizontalAlignment: Text.AlignHCenter
+      color: Commons.Color.foreground
+      font.family: Commons.Style.font.family
+    }
+
+    Flickable {
+      id: popupScroller
+      visible: !popover.showLabel
+      anchors.fill: parent
+      anchors.margins: 7
+      clip: true
+      contentWidth: width
+      contentHeight: actions.height
+      boundsBehavior: Flickable.StopAtBounds
+      ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+      Column {
+        id: actions
+        width: parent.width
+        spacing: 4
+
+        Text {
+          width: parent.width
+          leftPadding: 5
+          visible: popover.showPreview
+          text: popover.appName
+          textFormat: Text.PlainText
+          elide: Text.ElideRight
+          color: Commons.Color.foreground
+          font.family: Commons.Style.font.family
+          font.bold: true
+        }
+
+        Repeater {
+          model: popover.visible && popover.showPreview ? panel.popupApp.windows : []
+          Rectangle {
+            id: card
+            required property var modelData
+            width: actions.width
+            height: 120
+            radius: 8
+            color: Commons.Util.alpha(Commons.Color.foreground, 0.08)
+            border.color: modelData.activated ? Commons.Color.accent : "transparent"
+
+            MouseArea {
+              anchors.fill: parent
+              onClicked: {
+                panel.dock.activate(card.modelData, panel.monitor ? panel.monitor.id : -1);
+                panel.closePopup();
+              }
+            }
+
+            Item {
+              anchors { left: parent.left; right: parent.right; top: parent.top; margins: 5 }
+              height: 80
+              clip: true
+
+              Loader {
+                id: capture
+                anchors.fill: parent
+                active: !card.modelData.minimized && !panel.dock.isParked(card.modelData)
+                  && card.y < popupScroller.contentY + popupScroller.height
+                  && card.y + card.height > popupScroller.contentY
+                sourceComponent: ScreencopyView {
+                  captureSource: card.modelData
+                  constraintSize: Qt.size(330, 120)
+                  paintCursor: false
+                  id: liveFrame
+                  live: panel.dock.preferences.livePreviews
+                  property bool readingFrame: false
+
+                  function remember() {
+                    if (!hasContent || readingFrame || width < 1 || height < 1)
+                      return;
+                    const window = card.modelData;
+                    const dock = panel.dock;
+                    readingFrame = grabToImage(result => {
+                      if (liveFrame)
+                        liveFrame.readingFrame = false;
+                      if (dock)
+                        dock.rememberPreview(window, result);
+                    }, Qt.size(Math.min(width, 240), height));
+                  }
+
+                  onHasContentChanged: if (hasContent) Qt.callLater(remember)
+
+                  Timer {
+                    interval: 1000
+                    repeat: true
+                    running: liveFrame.live && liveFrame.hasContent
+                    onTriggered: liveFrame.remember()
+                  }
+                }
+              }
+              Image {
+                id: cachedFrame
+                anchors.fill: parent
+                visible: (!capture.item || !capture.item.hasContent) && status === Image.Ready
+                source: !capture.item || !capture.item.hasContent
+                  ? panel.dock.previewFrame(card.modelData) : ""
+                fillMode: Image.PreserveAspectFit
+              }
+
+              Image {
+                anchors.centerIn: parent
+                width: 38
+                height: 38
+                visible: !cachedFrame.visible && (!capture.item || !capture.item.hasContent)
+                source: panel.dock.iconFor(panel.popupApp)
+                fillMode: Image.PreserveAspectFit
+              }
+            }
+
+            Text {
+              anchors { left: parent.left; right: closeWindow.left; verticalCenter: closeWindow.verticalCenter; leftMargin: 7; rightMargin: 5 }
+              text: card.modelData.title || (panel.popupApp ? panel.popupApp.key : "")
+              textFormat: Text.PlainText
+              elide: Text.ElideRight
+              color: Commons.Color.foreground
+              font.family: Commons.Style.font.family
+            }
+
+            Button {
+              id: closeWindow
+              anchors { right: parent.right; bottom: parent.bottom; margins: 4 }
+              width: 30
+              height: 27
+              text: "×"
+              Accessible.name: "Close window"
+              onClicked: card.modelData.close()
+            }
+          }
+        }
+
+        Repeater {
+          model: {
+            if (!popover.visible)
+              return [];
+            if (panel.popupMode !== "menu" || !panel.popupApp)
+              return [];
+            const app = panel.popupApp;
+            if (app.settings)
+              return [{ label: "Close settings", action: () => panel.dock.closeSettings() }];
+            const items = [];
+            if (app.entry) {
+              items.push({ label: "Launch new window", action: () => panel.dock.launchEntry(app.entry) });
+              items.push({ label: app.pinned ? "Unpin" : "Pin to dock", action: () => panel.dock.togglePin(app) });
+            }
+            if (app.windows.length)
+              items.push({ label: app.windows.length === 1 ? "Close window" : "Close all windows",
+                           action: () => app.windows.slice().forEach(window => window.close()) });
+            items.push({ label: "Dock settings…", action: () => panel.dock.openSettings() });
+            return items;
+          }
+
+          Button {
+            id: menuAction
+            required property var modelData
+            width: actions.width
+            height: Math.max(30, font.pixelSize + 14)
+            leftPadding: 10
+            rightPadding: 10
+            text: modelData.label
+            hoverEnabled: true
+            font.family: Commons.Style.font.menuFamily || Commons.Style.font.family
+            font.pixelSize: Commons.Style.font.body || 12
+            background: Rectangle {
+              color: menuAction.hovered || menuAction.down || menuAction.visualFocus
+                ? Commons.Color.menu.selectedBackground : "transparent"
+              border.width: menuAction.visualFocus ? 1 : 0
+              border.color: Commons.Color.menu.selectedText
+            }
+            contentItem: Text {
+              text: menuAction.text
+              font: menuAction.font
+              color: menuAction.hovered || menuAction.down || menuAction.visualFocus
+                ? Commons.Color.menu.selectedText : Commons.Color.menu.text
+              verticalAlignment: Text.AlignVCenter
+              elide: Text.ElideRight
+            }
+            onClicked: {
+              modelData.action();
+              panel.closePopup();
+            }
+          }
+        }
+      }
+    }
+  }
+}

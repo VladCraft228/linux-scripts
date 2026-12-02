@@ -1,0 +1,246 @@
+import QtQuick
+import QtQuick.Controls
+import Quickshell
+import Quickshell.Hyprland
+import Quickshell.Wayland
+import qs.Commons as Commons
+import "DockModel.js" as Model
+
+PanelWindow {
+  id: switcher
+
+  required property var dock
+  property var entries: []
+  property int selected: -1
+  property int targetMonitor: -1
+
+  visible: entries.length > 0
+  implicitWidth: Math.max(160, Math.min(screen ? screen.width - 32 : 960, 960, entries.length * 228 + 16))
+  implicitHeight: 176
+  color: "transparent"
+  exclusionMode: ExclusionMode.Ignore
+  WlrLayershell.namespace: "prychal-switcher"
+  WlrLayershell.layer: WlrLayer.Overlay
+  WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
+
+  function step(direction) {
+    if (!entries.length) {
+      const monitor = Hyprland.focusedMonitor;
+      const focused = Hyprland.activeToplevel?.wayland;
+      const candidates = Model.switcherEntries(dock.apps, dock.recentWindows, focused);
+      if (!candidates.length)
+        return;
+      const output = Quickshell.screens.find(output => monitor && output.name === monitor.name)
+        || Quickshell.screens[0];
+      if (!output)
+        return;
+      screen = output;
+      targetMonitor = monitor ? monitor.id : -1;
+      selected = candidates[0].window === focused ? 0 : -1;
+      entries = candidates;
+      keyTarget.forceActiveFocus();
+    }
+    if (selected === -1)
+      selected = direction > 0 ? 0 : entries.length - 1;
+    else
+      selected = (selected + direction + entries.length) % entries.length;
+  }
+
+  function cancel() {
+    entries = [];
+    selected = -1;
+  }
+
+  function closeWindow(index) {
+    const entry = entries[index];
+    if (!entry?.window)
+      return;
+    if (index === selected)
+      selected = entries.length > 1 ? (index + 1) % entries.length : -1;
+    entry.window.close();
+  }
+
+  Connections {
+    target: switcher.dock
+    function onAppsChanged() {
+      if (!switcher.entries.length)
+        return;
+      const openWindows = new Set();
+      for (const app of switcher.dock.apps) {
+        for (const window of app.windows)
+          openWindows.add(window);
+      }
+      const current = switcher.entries[switcher.selected];
+      const remaining = switcher.entries.filter(entry => entry.window && openWindows.has(entry.window));
+      if (remaining.length === switcher.entries.length)
+        return;
+      const index = remaining.indexOf(current);
+      switcher.entries = remaining;
+      switcher.selected = index >= 0 ? index : Math.min(switcher.selected, remaining.length - 1);
+    }
+  }
+
+  function commit() {
+    const entry = entries[selected];
+    const monitor = targetMonitor;
+    cancel();
+    if (entry?.window && dock.apps.some(app => app.windows.includes(entry.window)))
+      dock.activate(entry.window, monitor, false);
+  }
+
+
+  Rectangle {
+    id: keyTarget
+    anchors.fill: parent
+    focus: true
+    radius: 14
+    color: Commons.Color.background
+    border.color: Commons.Util.alpha(Commons.Color.foreground, 0.3)
+
+    Keys.onPressed: event => {
+      if (event.key === Qt.Key_Delete
+          && !(event.modifiers & (Qt.ControlModifier | Qt.MetaModifier))) {
+        event.accepted = true;
+        if (!event.isAutoRepeat)
+          switcher.closeWindow(switcher.selected);
+      }
+    }
+    Keys.onEscapePressed: switcher.cancel()
+    Keys.onLeftPressed: switcher.step(-1)
+    Keys.onRightPressed: switcher.step(1)
+    Keys.onReleased: event => {
+      if (event.key === Qt.Key_Alt || event.key === Qt.Key_AltGr) {
+        event.accepted = true
+        switcher.commit()
+      }
+    }
+
+    ListView {
+      id: tiles
+      anchors.fill: parent
+      anchors.margins: 8
+      anchors.bottomMargin: 16
+      orientation: ListView.Horizontal
+      spacing: 8
+      clip: true
+      boundsBehavior: Flickable.StopAtBounds
+      keyNavigationEnabled: false
+      model: switcher.entries
+      currentIndex: switcher.selected
+      onCurrentIndexChanged: {
+        if (currentIndex >= 0)
+          positionViewAtIndex(currentIndex, ListView.Contain)
+      }
+      ScrollBar.horizontal: ScrollBar { policy: ScrollBar.AsNeeded }
+
+      WheelHandler {
+        target: null
+        onWheel: event => {
+          const delta = event.pixelDelta.x || event.pixelDelta.y
+            || (event.angleDelta.x || event.angleDelta.y) / 2
+          const end = tiles.originX + Math.max(0, tiles.contentWidth - tiles.width)
+          tiles.contentX = Math.max(tiles.originX, Math.min(end, tiles.contentX - delta))
+          event.accepted = true
+        }
+      }
+
+      delegate: Rectangle {
+        id: card
+        required property var modelData
+        required property int index
+        readonly property var targetWindow: modelData.window
+        readonly property bool selected: index === switcher.selected
+        width: Math.min(220, tiles.width)
+        height: tiles.height - 6
+        clip: true
+        radius: 8
+        color: Commons.Util.alpha(Commons.Color.foreground, 0.08)
+
+        Loader {
+          id: capture
+          anchors.fill: parent
+          anchors.margins: 3
+          active: switcher.visible && switcher.dock.preferences.previews
+            && !!card.targetWindow && !card.targetWindow.minimized
+            && !switcher.dock.isParked(card.targetWindow)
+            && card.x < tiles.contentX + tiles.width
+            && card.x + card.width > tiles.contentX
+
+          sourceComponent: ScreencopyView {
+            anchors.centerIn: parent
+            captureSource: card.targetWindow
+            live: false
+            paintCursor: false
+            visible: hasContent
+            readonly property real ratio: sourceSize.width / Math.max(1, sourceSize.height)
+            width: Math.min(parent.width, parent.height * ratio)
+            height: width / Math.max(0.01, ratio)
+          }
+        }
+
+        Image {
+          anchors.fill: parent
+          anchors.margins: 3
+          visible: status === Image.Ready
+          source: switcher.dock.preferences.previews && card.targetWindow
+            && (!capture.item || !capture.item.hasContent)
+            ? switcher.dock.previewFrame(card.targetWindow) : ""
+          fillMode: Image.PreserveAspectFit
+        }
+
+        Rectangle {
+          anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: 3 }
+          height: 34
+          radius: 5
+          color: Commons.Util.alpha(Commons.Color.background, 0.94)
+
+          Image {
+            id: icon
+            anchors { left: parent.left; leftMargin: 6; verticalCenter: parent.verticalCenter }
+            width: 22
+            height: 22
+            source: switcher.dock.iconFor(card.modelData.app)
+            fillMode: Image.PreserveAspectFit
+          }
+
+          Text {
+            anchors {
+              left: icon.right
+              right: parent.right
+              verticalCenter: parent.verticalCenter
+              leftMargin: 6
+              rightMargin: 6
+            }
+            text: card.targetWindow?.title || Model.appLabel(card.modelData.app)
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            color: Commons.Color.foreground
+            font.family: Commons.Style.font.family
+          }
+        }
+
+        Rectangle {
+          anchors.fill: parent
+          radius: card.radius
+          color: "transparent"
+          border.width: card.selected ? 2 : 1
+          border.color: card.selected ? Commons.Color.accent
+            : Commons.Util.alpha(Commons.Color.foreground, 0.2)
+        }
+
+        ToolButton {
+          z: 1
+          anchors { top: parent.top; right: parent.right; margins: 6 }
+          width: 28
+          height: 28
+          focusPolicy: Qt.NoFocus
+          text: "×"
+          Accessible.name: "Close window"
+          onClicked: switcher.closeWindow(card.index)
+        }
+
+        TapHandler { onTapped: switcher.selected = card.index }
+      }
+    }
+  }
+}

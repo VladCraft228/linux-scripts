@@ -1,0 +1,124 @@
+# Prychal Dock for Omarchy
+
+The Wayland edition of [Prychal Dock](../../common/prychal-dock/). Runs as an
+Omarchy Quickshell service and follows the current shell colors and system icon
+theme. Requires Omarchy 4 with Quickshell Wayland modules and Hyprland Lua
+dispatchers.
+
+## Install or update
+
+From this directory, in your Omarchy session:
+
+```sh
+target="$HOME/.config/omarchy/plugins/vladcraft228.prychal-dock"
+omarchy plugin validate . &&
+mkdir -p -- "$target" &&
+cp -- ./*.qml DockModel.js import-launchers.sh launch-desktop.py \
+  manifest.json prychal-dock.svg "$target/" &&
+omarchy-shell shell rescanPlugins
+```
+
+The registry scan completes asynchronously. Once `omarchy plugin list` shows
+`vladcraft228.prychal-dock`, enable it:
+
+```sh
+omarchy plugin enable vladcraft228.prychal-dock && omarchy restart shell
+```
+
+On Omarchy builds with the stock dock, disable it to use a single dock:
+
+```sh
+omarchy plugin disable omarchy.dock
+```
+
+## Use
+
+- With Omarchy's stock dock disabled, **Apps** in the Omarchy menu and
+  **Super+Alt+Space** open Prychal's application grid. Select a tile to launch
+  the app. Right-click a tile to pin or unpin it. The **Pin an app** picker in
+  settings uses the same grid and only lists apps you can add.
+- The stock grid remains available with
+  `omarchy-shell vladcraft228.prychal-dock nativeApps`.
+- To keep the dock visible and leave room for tiled windows, turn off
+  **Auto-hide** and enable **Reserve screen space** in **Behavior**. Turning
+  off Auto-hide also keeps the dock visible over fullscreen apps.
+- **Reserve screen space** includes the edge offset and the maximum icon size
+  during magnification or launch animation. Pop-up menus and previews still
+  open over the workspace.
+- If Omarchy adds a second titlebar to the Settings or Apps window, load
+  `hyprland-titlebars.lua` from your Hyprland Lua overrides.
+- Left-click an icon to launch its app or bring a window forward. Clicking an
+  active window parks it in Omarchy's `special:minimized` workspace. Click it
+  again to restore it onto the workspace where you clicked the dock.
+- Hover over an app to see its name. A numbered badge appears when it has two
+  or more windows. An icon bounces while its app starts, until a new window
+  appears or five seconds elapse. The dock shows the launcher's error or exit
+  status in a desktop notification. Launcher stderr also goes to the shell log.
+  UWSM launches installed desktop entries directly. Entries using D-Bus
+  activation go through GTK. The launcher helper uses Python 3.
+- Hover over a running app for window cards. Each card activates or closes one
+  window. Previews capture a frame through the compositor when available and
+  use the app icon otherwise. To update visible cards continuously while
+  the preview is open, enable **Live window previews** under **Behavior**.
+  Up to 12 recent thumbnails stay in memory for windows the compositor can no
+  longer capture. No screenshots are saved to disk.
+- Right-click an icon to pin, unpin, launch another window, or close its
+  windows. Drag icons to reorder them. Pinned order is saved; running app order
+  lasts until the app closes or the shell restarts. Drop outside the dock to
+  cancel. Drop local `.desktop` files to pin them at the marked position.
+  Importing standalone launchers requires `desktop-file-utils`. Hover over a
+  running app while dragging an ordinary local file to bring its window forward.
+- Right-click the dock background or select **Dock settings…** from an icon
+  menu. **Panel** controls the screen edge, offset, colors, transparency, border
+  and corners. **Icons** controls size, spacing, magnification and app pinning.
+  **Neighbor magnification** sets the share of the hovered icon's zoom applied
+  to its closest neighbors.
+  **Behavior** controls previews, auto-hide timing and reset. **Indicators**
+  controls the shape and the active and running app colors.
+- Enter a color as `#RRGGBB` or select **Theme** to use the shell color. Slider
+  changes preview while dragging and save on release. **Reset settings…** keeps
+  pinned apps and their order.
+- On **Behavior**, choose **When a window overlaps** or **When workspace has
+  windows** under auto-hide. The second option also hides the dock when tiled
+  windows leave space beside the dock. Its screen edge reveals it temporarily.
+  The dock starts sliding as soon as it detects an obstruction. The configured
+  hide delay applies when you leave a dock revealed at its screen edge.
+  Fullscreen hides the dock until the pointer reaches its screen edge.
+
+Preferences and pins are stored in `~/.config/omarchy/prychal-dock.json`.
+
+## Alt+Tab window switcher
+
+To use Prychal's visual switcher, add these bindings after Omarchy's defaults
+in your user Hyprland bindings. They replace the two stock cycle shortcuts
+only when you add them. Release Alt to switch, or press Escape to cancel.
+
+```lua
+hl.unbind("ALT + TAB")
+hl.unbind("ALT + SHIFT + TAB")
+hl.bind("ALT + TAB", hl.dsp.event("prychal.switch.next"))
+hl.bind("ALT + SHIFT + TAB", hl.dsp.event("prychal.switch.previous"))
+for _, key in ipairs({ "Alt_L", "Alt_R" }) do
+  hl.bind(key, hl.dsp.event("prychal.switch.commit"),
+    { release = true, ignore_mods = true, non_consuming = true })
+end
+```
+
+The switcher lists recently focused windows first and also shows minimized
+windows. A fullscreen window minimized through Prychal returns to the
+fullscreen state it had before minimization.
+
+## Remove
+
+Restore parked windows before removing the dock, or restore them from the
+Omarchy dock after re-enabling it.
+
+```sh
+omarchy plugin remove vladcraft228.prychal-dock
+```
+
+If you previously disabled Omarchy's stock dock, restore it:
+
+```sh
+omarchy plugin enable omarchy.dock
+```

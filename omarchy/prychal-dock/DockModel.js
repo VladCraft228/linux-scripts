@@ -1,0 +1,288 @@
+function normalizeId(value) {
+  return typeof value === "string" ? value.trim().toLowerCase().replace(/\.desktop$/, "") : "";
+}
+
+function integer(value, fallback, min, max) {
+  return Number.isInteger(value) ? Math.max(min, Math.min(max, value)) : fallback;
+}
+
+function hexColor(value) {
+  return typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value) ? value.toUpperCase() : null;
+}
+
+function settings(value, initialPins) {
+  const input = value && typeof value === "object" ? value : {};
+  const ids = Array.isArray(input.pins) ? input.pins : initialPins;
+  const pins = Array.from(new Set(ids.filter(id =>
+    typeof id === "string" && /^[A-Za-z0-9_.-]{1,200}$/.test(id)
+  ))).slice(0, 64);
+  return {
+    pins,
+    iconSize: integer(input.iconSize, 44, 32, 64),
+    spacing: integer(input.spacing, 9, 0, 26),
+    position: ["bottom", "top", "left", "right"].includes(input.position) ? input.position : "bottom",
+    bottomOffset: integer(input.bottomOffset, 8, 0, 40),
+    opacity: integer(input.opacity, 85, 0, 100),
+    backgroundColor: hexColor(input.backgroundColor),
+    borderEnabled: input.borderEnabled !== false,
+    borderColor: hexColor(input.borderColor),
+    borderWidth: integer(input.borderWidth, 1, 1, 8),
+    borderOpacity: integer(input.borderOpacity, 24, 0, 100),
+    activeColor: hexColor(input.activeColor),
+    runningColor: hexColor(input.runningColor),
+    indicatorStyle: ["pill", "dot", "line", "square", "hidden"].includes(input.indicatorStyle)
+      ? input.indicatorStyle : "pill",
+    cornerRadius: Number.isInteger(input.cornerRadius) ? integer(input.cornerRadius, 16, 0, 40) : null,
+    magnification: integer(input.magnification, 55, 0, 100),
+    neighborMagnification: integer(input.neighborMagnification, 16, 0, 50),
+    hideDelay: integer(input.hideDelay, 550, 0, 3000),
+    animationDuration: integer(input.animationDuration, 135, 60, 500),
+    autoHide: input.autoHide !== false,
+    reserveSpace: input.reserveSpace === true,
+    autoHideMode: input.autoHideMode === "workspace" ? "workspace" : "overlap",
+    previews: input.previews !== false,
+    livePreviews: input.livePreviews === true
+  };
+}
+
+function windowSelector(address) {
+  const hex = String(address || "").replace(/^0x/i, "");
+  return /^[0-9a-f]{1,16}$/i.test(hex) ? "address:0x" + hex : "";
+}
+
+function maximizeWindowCommand(address) {
+  const selector = windowSelector(address);
+  return selector ? `hl.dsp.window.fullscreen({ mode = "maximized", action = "toggle", window = "${selector}" })` : "";
+}
+
+// Resolve focus and workspace inside Hyprland. The titlebar may target its own
+// window before Wayland reports the click's focus change.
+function windowClickCommand(address, monitorId, toggleMinimize, forceMinimize = false) {
+  const selector = windowSelector(address);
+  if (!selector)
+    return "";
+  const monitor = Number.isInteger(monitorId) && monitorId >= 0
+    ? `hl.get_monitor("${monitorId}")` : "hl.get_active_monitor()";
+
+  return `function()
+    local function click()
+      local selector = "${selector}"
+      local window = hl.get_window(selector)
+      if not window or not window.workspace then return end
+      local workspace = window.workspace
+      local active = hl.get_active_window()
+
+      local restoreInternal, restoreClient, restoreTag
+      for _, tag in ipairs(window.tags or {}) do
+        local internal, client = tag:match("^prychal%-fullscreen%-([1-3])%-([0-3])%*?$")
+        if internal then
+          restoreInternal, restoreClient = tonumber(internal), tonumber(client)
+          restoreTag = "prychal-fullscreen-" .. internal .. "-" .. client
+          break
+        end
+      end
+      local parked = workspace.name == "special:minimized"
+      if parked then
+        if ${forceMinimize === true} then return end
+        local monitor = ${monitor} or hl.get_active_monitor()
+        local target = monitor and monitor.active_workspace
+        if not target then return end
+        local moved = hl.dispatch(hl.dsp.window.move({ workspace = target, follow = true, window = selector }))
+        if moved and moved.ok == false then return moved end
+      elseif not workspace.special and (${forceMinimize === true}
+          or (${toggleMinimize === true} and active and active.address == window.address)) then
+        if restoreTag then
+          hl.dispatch(hl.dsp.window.tag({ tag = "-" .. restoreTag, window = selector }))
+        end
+        local internal, client = window.fullscreen, window.fullscreen_client
+        local moved = hl.dispatch(hl.dsp.window.move({ workspace = "special:minimized", follow = false, window = selector }))
+        if moved and moved.ok == false then return moved end
+        if window.workspace and window.workspace.name == "special:minimized"
+            and (internal == 1 or internal == 2 or internal == 3) and type(client) == "number" then
+          hl.dispatch(hl.dsp.window.tag({
+            tag = "+prychal-fullscreen-" .. internal .. "-" .. client, window = selector }))
+        end
+        local focused = hl.get_active_window()
+        if not focused or focused.address ~= window.address then return moved end
+        return hl.dispatch(hl.dsp.focus({ workspace = workspace }))
+      end
+
+      local focused = hl.dispatch(hl.dsp.focus({ window = selector }))
+      if focused and focused.ok == false then return focused end
+      local raised = hl.dispatch(hl.dsp.window.alter_zorder({ mode = "top", window = selector }))
+      if parked and restoreTag then
+        if window.fullscreen ~= restoreInternal or window.fullscreen_client ~= restoreClient then
+          local result = hl.dispatch(hl.dsp.window.fullscreen_state({
+            internal = restoreInternal, client = restoreClient, action = "set", window = selector }))
+          if result and result.ok == false then return result end
+        end
+        hl.dispatch(hl.dsp.window.tag({ tag = "-" .. restoreTag, window = selector }))
+      end
+      return raised
+    end
+
+    if type(hl.get_config) ~= "function" then return click() end
+    local temporary, original = {}, {}
+    local noWarps = hl.get_config("cursor:no_warps")
+    if noWarps == false then
+      original.no_warps, temporary.no_warps = false, true
+    end
+    for _, key in ipairs({"warp_on_change_workspace", "warp_on_monitor_change", "warp_on_toggle_special"}) do
+      local value = hl.get_config("cursor:" .. key)
+      if type(value) == "number" and value > 0 then
+        original[key], temporary[key] = value, 0
+      end
+    end
+    if next(temporary) == nil then return click() end
+
+    hl.config({ cursor = temporary })
+    local ok, result = pcall(click)
+    hl.config({ cursor = original })
+    if not ok then error(result, 0) end
+    return result
+  end`.replace(/\n\s*/g, " ");
+}
+
+function switcherEntries(apps, recent, focused) {
+  const entries = [];
+  for (const app of apps) {
+    for (const window of app.windows)
+      entries.push({ app, window });
+  }
+  const rank = new Map(recent.map((window, index) => [window, index + 1]));
+  if (focused)
+    rank.set(focused, 0);
+  return entries.sort((a, b) => (rank.get(a.window) ?? Infinity) - (rank.get(b.window) ?? Infinity));
+}
+
+function edgeRect(side, width, height, length, thickness, inset) {
+  if (side === "left" || side === "right") {
+    return {x: side === "left" ? inset : width - thickness - inset,
+            y: Math.round((height - length) / 2), width: thickness, height: length};
+  }
+  return {x: Math.round((width - length) / 2),
+          y: side === "top" ? inset : height - thickness - inset, width: length, height: thickness};
+}
+
+function magnifiedScale(distance, amount, neighbors) {
+  const strength = neighbors / 100;
+  const factors = [0.5, 0.5 * strength, 0.125 * strength];
+  return 1 + (factors[Math.abs(distance)] || 0) * amount / 100;
+}
+
+function reservedDockThickness(iconSize, magnification, iconInset, launchLift, baseThickness) {
+  const scale = magnifiedScale(0, magnification, 0);
+  return Math.max(baseThickness, Math.ceil(iconInset + iconSize * scale + launchLift + 2));
+}
+
+function appLabel(app) {
+  return app.name || (app.entry && app.entry.name) || app.key;
+}
+
+function windowCountLabel(count) {
+  return count < 2 ? "" : count > 99 ? "99+" : String(count);
+}
+
+function launchCommand(entry, helper) {
+  return entry && entry.id ? ["python3", helper, entry.id + ".desktop"] : [];
+}
+
+function matchingApps(apps, pins, query) {
+  const search = String(query || "").trim().toLowerCase();
+  return apps.filter(app => app && !app.noDisplay && !pins.includes(app.id)
+    && (String(app.name).toLowerCase().includes(search) || String(app.id).toLowerCase().includes(search)))
+    .sort((a, b) => String(a.name).localeCompare(String(b.name)));
+}
+
+function groupApps(pins, windows, byId, byAppId) {
+  const grouped = new Map();
+  for (const id of pins) {
+    const entry = byId(id);
+    if (entry && !grouped.has(normalizeId(entry.id)))
+      grouped.set(normalizeId(entry.id), { key: normalizeId(entry.id), entry, pinned: true, windows: [] });
+  }
+
+  for (const window of windows) {
+    if (!window || !window.appId || window.parent)
+      continue;
+    const entry = byAppId(window.appId);
+    const id = normalizeId(entry ? entry.id : window.appId);
+    if (!id)
+      continue;
+    if (!grouped.has(id))
+      grouped.set(id, { key: id, entry, pinned: false, windows: [] });
+    grouped.get(id).windows.push(window);
+  }
+
+  return Array.from(grouped.values());
+}
+
+function orderedApps(apps, order) {
+  const byKey = new Map(apps.map(app => [app.key, app]));
+  const ordered = new Set(order);
+  return order.map(key => byKey.get(key)).filter(app => app)
+    .concat(apps.filter(app => !ordered.has(app.key)));
+}
+
+function moveApp(order, source, target) {
+  const index = order.indexOf(source);
+  if (index < 0 || target < 0 || target >= order.length || index === target)
+    return order;
+  const next = order.slice();
+  next.splice(index, 1);
+  next.splice(target, 0, source);
+  return next;
+}
+
+function insertKeys(order, keys, before) {
+  const result = order.filter(key => !keys.includes(key));
+  const index = result.indexOf(before);
+  result.splice(index === -1 ? result.length : index, 0, ...keys);
+  return result;
+}
+
+function overlaps(left, right) {
+  return left.x < right.x + right.width && left.x + left.width > right.x
+    && left.y < right.y + right.height && left.y + left.height > right.y;
+}
+
+function localDropPaths(urls) {
+  return Array.from(new Set(Array.from(urls, url => {
+    const text = String(url);
+    if (!text.startsWith("file:///"))
+      return "";
+    try {
+      const path = decodeURIComponent(text.slice(7));
+      return /[\x00-\x1f\x7f]/.test(path) ? "" : path;
+    } catch (error) {
+      return "";
+    }
+  }).filter(Boolean)));
+}
+
+function desktopDropPaths(paths) {
+  return paths.filter(path => path.endsWith(".desktop"));
+}
+
+function visibleClients(clients, workspaces, monitorId) {
+  return clients.filter(client => {
+    const data = client.lastIpcObject;
+    if (!data || data.mapped === false || data.hidden || (client.wayland && client.wayland.minimized))
+      return false;
+    const output = client.monitor?.id ?? data.monitor ?? client.workspace?.monitor?.id;
+    const workspace = client.workspace ? client.workspace.id : data.workspace && data.workspace.id;
+    return output != null && Number(output) === monitorId
+      && (data.pinned === true || (workspace != null && workspaces.includes(Number(workspace))));
+  });
+}
+
+function dockObstructed(clients, dock) {
+  return clients.some(client => {
+    const data = client.lastIpcObject;
+    if (!data.at || !data.size)
+      return false;
+    const x = data.at[0], y = data.at[1], width = data.size[0], height = data.size[1];
+    return [x, y, width, height].every(Number.isFinite) && width > 0 && height > 0
+      && overlaps(dock, {x, y, width, height});
+  });
+}

@@ -12,6 +12,13 @@ auto-hide.
 
 See [Prychal Dock](common/prychal-dock/) for installation and usage.
 
+## Omarchy
+
+### Prychal Dock for Omarchy
+
+A Quickshell dock for Hyprland on Wayland. See the
+[Omarchy edition](omarchy/prychal-dock/) for installation and usage.
+
 ## XFCE
 
 ### Layout OSD
@@ -24,8 +31,9 @@ See [Layout OSD](xfce/layout-osd/).
 
 ## Project status
 
-Prychal Dock and Layout OSD are available for XFCE on X11 and are under active
-development. Visit the [Linux Scripts website](https://vladcraft228.github.io/linux-scripts/)
+Prychal Dock and Layout OSD have XFCE/X11 editions; Prychal Dock and Mova
+Layout OSD also have Omarchy editions. They are under active development.
+Visit the [Linux Scripts website](https://vladcraft228.github.io/linux-scripts/)
 for demos and installation guides.
 
 ## License
