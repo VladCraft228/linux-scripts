@@ -3,11 +3,21 @@ import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Io
 import Quickshell.Wayland
+import qs.Commons as Commons
 import "DockModel.js" as Model
 
 Item {
   id: root
 
+  readonly property string selectedIconDirectory: (Quickshell.env("XDG_DATA_HOME")
+    || (Quickshell.env("HOME") + "/.local/share")) + "/icons/hicolor/scalable/apps"
+  property var selectedIconPaths: Object.create(null)
+  property var pendingSelectedIconPaths: Object.create(null)
+  property string selectedIconRevision: ""
+  property bool selectedIconScanQueued: false
+  property var appVersions: ({})
+  property var pendingAppVersions: ({})
+  property bool appVersionScanQueued: false
   property var committedPreferences: Model.settings({}, [])
   property var previewPreferences: ({})
   readonly property var preferences: Object.assign({}, committedPreferences, previewPreferences)
@@ -552,10 +562,105 @@ Item {
   }
 
   function iconFor(app) {
+    if (!app)
+      return Quickshell.iconPath("application-x-executable", "application-x-executable");
     if (app.settings)
       return Qt.resolvedUrl("prychal-dock.svg");
-    return Quickshell.iconPath(app.entry && app.entry.icon ? app.entry.icon : "application-x-executable",
-                               "application-x-executable");
+    const entry = app.entry || app;
+    const icon = entry.icon || "application-x-executable";
+    const name = String(icon).replace(/\.(svg|png)$/i, "");
+    const path = root.selectedIconPaths[name];
+    if (path)
+      return Commons.Util.fileUrl(path) + "?omarchy-icons=" + root.selectedIconRevision;
+    return Quickshell.iconPath(icon, "application-x-executable");
+  }
+
+  function refreshSelectedIcons() {
+    if (selectedIconScan.running)
+      selectedIconScanQueued = true;
+    else
+      selectedIconScan.running = true;
+  }
+
+  function refreshAppVersions() {
+    if (appVersionScan.running)
+      appVersionScanQueued = true;
+    else
+      appVersionScan.running = true;
+  }
+
+  function appVersion(entry) {
+    const id = String(entry && entry.id || "").replace(/\.desktop$/i, "");
+    return String(appVersions[id] || "");
+  }
+
+  Process {
+    id: selectedIconScan
+    command: ["bash", "-c",
+      'if [[ -d "$1" ]]; then find "$1" -maxdepth 1 -xtype f \\( -name "*.svg" -o -name "*.png" \\) -printf "%f\\t%p\\n"; fi',
+      "bash", root.selectedIconDirectory]
+    stdout: SplitParser {
+      onRead: function(line) {
+        const separator = line.indexOf("\t");
+        if (separator < 1)
+          return;
+        const fileName = line.slice(0, separator);
+        const name = fileName.replace(/\.(svg|png)$/i, "");
+        const path = line.slice(separator + 1);
+        const previous = root.pendingSelectedIconPaths[name];
+        if (name && (!previous || /\.svg$/i.test(fileName)))
+          root.pendingSelectedIconPaths[name] = path;
+      }
+    }
+    onStarted: root.pendingSelectedIconPaths = Object.create(null)
+    onExited: (exitCode, exitStatus) => {
+      if (exitCode === 0 && exitStatus === 0)
+        root.selectedIconPaths = root.pendingSelectedIconPaths;
+      else
+        console.warn("Prychal Dock: could not scan Omarchy's selected app icons");
+      if (root.selectedIconScanQueued) {
+        root.selectedIconScanQueued = false;
+        running = true;
+      }
+    }
+  }
+
+  Process {
+    id: appVersionScan
+    command: [root.omarchyPath + "/bin/omarchy-launch-versions"]
+    stdout: SplitParser {
+      onRead: function(line) {
+        const separator = line.indexOf("\t");
+        if (separator > 0)
+          root.pendingAppVersions[line.slice(0, separator)] = line.slice(separator + 1);
+      }
+    }
+    onStarted: root.pendingAppVersions = ({})
+    onExited: (exitCode, exitStatus) => {
+      if (exitCode === 0 && exitStatus === 0)
+        root.appVersions = root.pendingAppVersions;
+      else
+        console.warn("Prychal Dock: could not read installed application versions");
+      if (root.appVersionScanQueued) {
+        root.appVersionScanQueued = false;
+        running = true;
+      }
+    }
+  }
+
+  FileView {
+    path: Quickshell.env("HOME") + "/.local/state/omarchy/current/icons.revision"
+    preload: true
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: {
+      root.refreshSelectedIcons();
+      const revision = String(text() || "").trim().split(/\s+/)[0] || "";
+      if (revision && revision !== root.selectedIconRevision)
+        root.selectedIconRevision = revision;
+    }
+    onLoadFailed: root.refreshSelectedIcons()
   }
 
   FileView {

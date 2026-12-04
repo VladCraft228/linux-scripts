@@ -1,9 +1,10 @@
 # Prychal Dock for Omarchy
 
 The Wayland edition of [Prychal Dock](../../common/prychal-dock/). Runs as an
-Omarchy Quickshell service and follows the current shell colors and system icon
-theme. Requires Omarchy 4 with Quickshell Wayland modules and Hyprland Lua
-dispatchers.
+Omarchy Quickshell service, follows the current shell colors, and uses the
+active Omarchy icon set for applications. Icon-set changes appear without
+restarting the shell. Requires Omarchy 4 with Quickshell Wayland modules and
+Hyprland Lua dispatchers.
 
 ## Install or update
 
@@ -36,7 +37,8 @@ omarchy plugin disable omarchy.dock
 - With Omarchy's stock dock disabled, **Apps** in the Omarchy menu and
   **Super+Alt+Space** open Prychal's application grid. Select a tile to launch
   the app. Right-click a tile to pin or unpin it. The **Pin an app** picker in
-  settings uses the same grid and only lists apps you can add.
+  settings uses the same grid and only lists apps you can add. Installed
+  package versions appear below app names when Omarchy can resolve them.
 - The stock grid remains available with
   `omarchy-shell vladcraft228.prychal-dock nativeApps`.
 - To keep the dock visible and leave room for tiled windows, turn off

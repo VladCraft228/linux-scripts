@@ -169,13 +169,13 @@ Item {
             ? 0.14 : app.hovered ? 0.07 : 0)
         }
         contentItem: Column {
-          spacing: 5
+          spacing: 3
           Image {
             anchors.horizontalCenter: parent.horizontalCenter
             width: 37
             height: 37
             sourceSize: Qt.size(64, 64)
-            source: Quickshell.iconPath(tile.modelData.icon || "application-x-executable", "application-x-executable")
+            source: picker.dock.iconFor(tile.modelData)
             fillMode: Image.PreserveAspectFit
           }
           Text {
@@ -188,6 +188,17 @@ Item {
             wrapMode: Text.Wrap
             maximumLineCount: 2
             elide: Text.ElideRight
+          }
+          Text {
+            width: parent.width
+            text: picker.dock.appVersion(tile.modelData)
+            textFormat: Text.PlainText
+            font.family: picker.fontFamily
+            font.pixelSize: Math.max(10, picker.fontSize - 2)
+            color: Commons.Util.alpha(Commons.Color.menu.text, 0.62)
+            horizontalAlignment: Text.AlignHCenter
+            elide: Text.ElideRight
+            visible: text.length > 0
           }
         }
       }

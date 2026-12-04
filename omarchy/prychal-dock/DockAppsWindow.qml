@@ -15,6 +15,7 @@ Window {
   minimumHeight: 250
   visible: false
   color: Qt.tint(Commons.Color.background, Commons.Color.menu.background)
+  onVisibleChanged: if (visible) dock.refreshAppVersions()
 
   DockWindowFrame {
     id: chrome
