@@ -8,8 +8,8 @@ Omarchy 4 with Quickshell shell plugins and Hyprland. The plugin uses the bundle
 
 Layout changes arrive over Hyprland IPC. Layout and Caps Lock changes are also
 detected from the same per-keyboard snapshot, read directly from Hyprland's
-local command socket every 80 ms. If the socket is unavailable, the plugin
-uses `hyprctl -j devices` every 250 ms. New keyboards establish their baseline
+local command socket every 40 ms. If the socket is unavailable, the plugin
+uses `hyprctl -j devices` every 100 ms. New keyboards establish their baseline
 silently. The OSD stays visible for 650 ms.
 
 ## Install

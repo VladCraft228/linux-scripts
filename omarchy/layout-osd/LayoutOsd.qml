@@ -19,6 +19,7 @@ Item {
   property string caption: ""
   property bool capsEnabled: false
   property bool opened: false
+  property bool remapping: false
   readonly property string commandSocketPath: {
     const runtime = Quickshell.env("XDG_RUNTIME_DIR");
     const signature = Quickshell.env("HYPRLAND_INSTANCE_SIGNATURE");
@@ -32,9 +33,14 @@ Item {
     const screens = Quickshell.screens;
     const screen = (monitor && screens.find(screen => screen.name === monitor.name)) || screens[0];
     root.targetScreenName = screen ? screen.name : "";
+    const alreadyOpened = root.opened;
     root.code = code;
     root.caption = caption;
     root.capsEnabled = capsEnabled;
+    if (alreadyOpened) {
+      root.remapping = true;
+      Qt.callLater(function() { root.remapping = false; });
+    }
     root.opened = true;
     hideTimer.restart();
   }
@@ -110,7 +116,7 @@ Item {
   Component.onCompleted: root.refreshDevices()
 
   Timer {
-    interval: root.useCommandSocket ? 80 : 250
+    interval: root.useCommandSocket ? 40 : 100
     repeat: true
     running: true
     onTriggered: root.refreshDevices()
@@ -165,8 +171,8 @@ Item {
     onTriggered: root.opened = false
   }
 
-  // Keep one small input-transparent surface mapped per monitor. Toggling the
-  // card does not trigger Hyprland's layer open and close animations.
+  // Map only the focused monitor's small surface so it stacks above an open
+  // menu without waiting for a full-screen overlay to settle its geometry.
   Variants {
     model: Quickshell.screens
 
@@ -176,7 +182,7 @@ Item {
       required property var modelData
 
       screen: modelData
-      visible: true
+      visible: root.opened && !root.remapping && root.targetScreenName === modelData.name
       implicitWidth: Commons.Style.space(180)
       implicitHeight: Commons.Style.space(110)
       color: "transparent"
@@ -188,7 +194,6 @@ Item {
 
       Rectangle {
         anchors.fill: parent
-        visible: root.opened && root.targetScreenName === panel.modelData.name
         radius: Math.max(Commons.Style.space(12), Commons.Style.cornerRadius)
         color: Commons.Util.alpha(Commons.Color.background, 0.96)
         border.color: Commons.Util.alpha(Commons.Color.foreground, 0.25)
