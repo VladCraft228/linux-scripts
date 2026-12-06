@@ -6,12 +6,14 @@ A native Omarchy shell plugin based on [Layout OSD for XFCE](https://github.com/
 
 Omarchy 4 with Quickshell shell plugins and Hyprland. The plugin uses the bundled `hyprctl`; no extra packages or elevated permissions are needed. It tracks Hyprland XKB layouts. Input methods that change their state independently of XKB do not trigger layout popups.
 
-Layout changes arrive over Hyprland IPC, and device/config changes trigger an immediate refresh. Layout and Caps Lock changes are also
-detected from the same per-keyboard snapshot, read directly from Hyprland's
-local command socket every 60 ms (short-circuited when unchanged). If the socket
-is temporarily unavailable, the plugin falls back to `hyprctl -j devices` every
-150 ms and retries the socket automatically. New keyboards establish their
-baseline silently. The OSD stays visible for 650 ms.
+Layout changes arrive over Hyprland IPC, and device/config changes trigger an
+immediate refresh. Layout and Caps Lock changes are also detected from the same
+per-keyboard snapshot, read directly from Hyprland's local command socket every
+60 ms (short-circuited when unchanged). Replies are parsed incrementally before
+peer-close cleanup. If the socket is temporarily unavailable, the plugin falls
+back to `hyprctl -j devices` every 150 ms and retries the socket automatically.
+New keyboards establish their baseline silently. The OSD stays visible for
+650 ms.
 
 ## Install
 

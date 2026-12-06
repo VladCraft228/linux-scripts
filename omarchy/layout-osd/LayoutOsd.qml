@@ -25,6 +25,7 @@ Item {
   property string lastDevicesOutput: ""
   property int socketFailures: 0
   property bool socketFallback: false
+  property bool socketRequestPending: false
 
   readonly property string commandSocketPath: {
     if (Hyprland.requestSocketPath)
@@ -120,8 +121,13 @@ Item {
   }
 
   function noteSocketFailure() {
+    if (!root.socketRequestPending)
+      return;
+
+    root.socketRequestPending = false;
     requestTimeout.stop();
-    commandSocket.connected = false;
+    if (commandSocket.connected)
+      commandSocket.connected = false;
     root.socketFailures += 1;
     if (root.socketFailures >= 3) {
       root.socketFallback = true;
@@ -130,9 +136,22 @@ Item {
     }
   }
 
+  function receiveSocketData(output) {
+    if (!root.socketRequestPending || !root.updateDevices(output))
+      return;
+
+    root.socketRequestPending = false;
+    requestTimeout.stop();
+    if (commandSocket.connected)
+      commandSocket.connected = false;
+    root.socketFailures = 0;
+    root.socketFallback = false;
+  }
+
   function refreshDevices() {
     if (root.useCommandSocket) {
-      if (!requestTimeout.running && !commandSocket.connected) {
+      if (!root.socketRequestPending && !commandSocket.connected) {
+        root.socketRequestPending = true;
         root.requestLayoutSerial = root.layoutEventSerial;
         requestTimeout.restart();
         commandSocket.connected = true;
@@ -248,27 +267,17 @@ Item {
     path: root.commandSocketPath
 
     onConnectionStateChanged: {
-      if (connected) {
+      if (connected && root.socketRequestPending) {
         write("j/devices");
         flush();
       }
     }
 
-    onError: root.noteSocketFailure()
-
+    // Parse the reply before peer-close cleanup; EOF is not needed to delimit
+    // this JSON response and can race Quickshell's socket teardown on Qt 6.12.
     parser: StdioCollector {
-      waitForEnd: true
-      onStreamFinished: {
-        if (!requestTimeout.running)
-          return;
-
-        requestTimeout.stop();
-        commandSocket.connected = false;
-        if (root.updateDevices(text)) {
-          root.socketFailures = 0;
-          root.socketFallback = false;
-        }
-      }
+      waitForEnd: false
+      onDataChanged: root.receiveSocketData(text)
     }
   }
 
@@ -295,9 +304,7 @@ Item {
     onTriggered: root.opened = false
   }
 
-  // Keep one small input-transparent surface mapped per real monitor at a
-  // constant size so toggling the card shows on the next frame without Wayland
-  // surface remapping or Hyprland layer open/close animations.
+  // Map only the target monitor while the OSD is visible.
   Variants {
     model: Quickshell.screens
 
@@ -307,7 +314,7 @@ Item {
       required property var modelData
 
       screen: modelData
-      visible: root.isRealScreen(modelData)
+      visible: root.opened && root.isRealScreen(modelData) && root.targetScreenName === modelData.name
       implicitWidth: Commons.Style.space(360)
       implicitHeight: Math.max(
         Commons.Style.space(130),
