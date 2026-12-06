@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "vladcraft228.layout-osd",
   "name": "Mova Layout OSD",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "author": "Vladyslav Havryliuk",
   "description": "Shows a popup when the keyboard layout or Caps Lock state changes.",
   "kinds": ["service"],
