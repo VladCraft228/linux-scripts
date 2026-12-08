@@ -3,8 +3,21 @@
 The Wayland edition of [Prychal Dock](../../common/prychal-dock/). Runs as an
 Omarchy Quickshell service, follows the current shell colors, and uses the
 active Omarchy icon set for applications. Icon-set changes appear without
-restarting the shell. Requires Omarchy 4 with Quickshell Wayland modules and
-Hyprland Lua dispatchers.
+restarting the shell. Targets Omarchy 4.6; Omarchy 4.5 compatibility has not
+been verified.
+
+## Requirements
+
+- Omarchy 4.6, including its Quickshell `Hyprland` and `Wayland` modules.
+- Python 3, `uwsm-app`, and `gtk-launch` for launching desktop entries.
+- `desktop-file-utils` is optional and only needed to import standalone
+  `.desktop` files by dropping them onto the dock.
+- Hyprland Lua dispatchers are needed for the optional visual Alt+Tab
+  switcher. The titlebar override is optional and requires `hyprbars`.
+
+The optional `nativeApps` IPC action loads Omarchy's built-in `AppLibrary.qml`
+and `AppGrid.qml`. This compatibility adapter is isolated from the main dock
+and falls back to Prychal's app grid if the installed Omarchy API differs.
 
 ## Install or update
 
@@ -38,7 +51,8 @@ omarchy plugin disable omarchy.dock
   **Super+Alt+Space** open Prychal's application grid. Select a tile to launch
   the app. Right-click a tile to pin or unpin it. The **Pin an app** picker in
   settings uses the same grid and only lists apps you can add. Installed
-  package versions appear below app names when Omarchy can resolve them.
+  package versions appear below app names when Omarchy can resolve them. The
+  package version scan is cached for five minutes per shell session.
 - The stock grid remains available with
   `omarchy-shell vladcraft228.prychal-dock nativeApps`.
 - To keep the dock visible and leave room for tiled windows, turn off
@@ -68,8 +82,10 @@ omarchy plugin disable omarchy.dock
   windows. Drag icons to reorder them. Pinned order is saved; running app order
   lasts until the app closes or the shell restarts. Drop outside the dock to
   cancel. Drop local `.desktop` files to pin them at the marked position.
-  Importing standalone launchers requires `desktop-file-utils`. Hover over a
-  running app while dragging an ordinary local file to bring its window forward.
+  Importing standalone launchers requires `desktop-file-utils`; re-importing an
+  edited launcher from the same path updates its existing dock entry. Hover
+  over a running app while dragging an ordinary local file to bring its window
+  forward.
 - Right-click the dock background or select **Dock settings…** from an icon
   menu. **Panel** controls the screen edge, offset, colors, transparency, border
   and corners. **Icons** controls size, spacing, magnification and app pinning.
@@ -88,6 +104,17 @@ omarchy plugin disable omarchy.dock
   Fullscreen hides the dock until the pointer reaches its screen edge.
 
 Preferences and pins are stored in `~/.config/omarchy/prychal-dock.json`.
+
+## Tests
+
+The tests use Node.js and Python's standard library; the launcher import test
+also requires `desktop-file-utils`.
+
+```sh
+node --test tests/model.test.cjs &&
+python3 -B -m unittest discover -s tests -p 'test_*.py' &&
+bash tests/import-launchers.sh
+```
 
 ## Alt+Tab window switcher
 

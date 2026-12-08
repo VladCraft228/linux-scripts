@@ -29,7 +29,7 @@ for path in "$@"; do
     [[ $(stat -c %s -- "$source") -le 1048576 ]] || exit 1
     desktop-file-validate "$source" >/dev/null
     grep -Fxq 'Type=Application' "$source"
-    checksum=$(sha256sum < "$source")
+    checksum=$(printf '%s' "$source" | sha256sum)
     id="prychal-import-${checksum%% *}"
     sources+=("$source")
   fi
@@ -47,8 +47,8 @@ for index in "${!ids[@]}"; do
   temp=$(mktemp -- "$applications/.prychal-import.XXXXXXXX")
   trap 'rm -f -- "$temp"' EXIT
   cp -- "$source" "$temp"
-  ln -T -- "$temp" "$target"
-  rm -f -- "$temp"
+  chmod 0644 -- "$temp"
+  mv -fT -- "$temp" "$target"
   trap - EXIT
 done
 printf '%s\n' "${ids[@]}"

@@ -113,7 +113,7 @@ Item {
     keyNavigationEnabled: false
     readonly property int columns: Math.max(1, Math.floor(width / 132))
     cellWidth: Math.floor(width / columns)
-    cellHeight: 99
+    cellHeight: Model.appPickerCellHeight(picker.fontSize)
     model: Model.matchingApps(DesktopEntries.applications.values,
       picker.pinOnly ? picker.dock.preferences.pins : [], query.text)
     ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }

@@ -179,6 +179,11 @@ function appLabel(app) {
   return app.name || (app.entry && app.entry.name) || app.key;
 }
 
+function appPickerCellHeight(fontSize) {
+  const size = Number.isFinite(fontSize) ? Math.max(1, fontSize) : 12;
+  return Math.max(99, Math.ceil(54 + size * 3.4));
+}
+
 function windowCountLabel(count) {
   return count < 2 ? "" : count > 99 ? "99+" : String(count);
 }

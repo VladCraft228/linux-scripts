@@ -9,15 +9,6 @@ import "DockModel.js" as Model
 Item {
   id: root
 
-  readonly property string selectedIconDirectory: (Quickshell.env("XDG_DATA_HOME")
-    || (Quickshell.env("HOME") + "/.local/share")) + "/icons/hicolor/scalable/apps"
-  property var selectedIconPaths: Object.create(null)
-  property var pendingSelectedIconPaths: Object.create(null)
-  property string selectedIconRevision: ""
-  property bool selectedIconScanQueued: false
-  property var appVersions: ({})
-  property var pendingAppVersions: ({})
-  property bool appVersionScanQueued: false
   property var committedPreferences: Model.settings({}, [])
   property var previewPreferences: ({})
   readonly property var preferences: Object.assign({}, committedPreferences, previewPreferences)
@@ -310,96 +301,8 @@ Item {
   }
 
   property string omarchyPath: Quickshell.env("OMARCHY_PATH") || "/usr/share/omarchy"
-  property var nativeAppsGrid: null
-  property bool triedNativeApps: false
-
-  function createOmarchyComponent(path, properties) {
-    const component = Qt.createComponent(Qt.resolvedUrl(omarchyPath + "/shell/" + path), Component.PreferSynchronous);
-    const instance = component.status === Component.Ready ? component.createObject(root, properties) : null;
-    if (!instance)
-      console.warn("Prychal Dock: could not load Omarchy Apps:", path, component.errorString());
-    return instance;
-  }
-
-  function loadNativeApps() {
-    triedNativeApps = true;
-    const library = createOmarchyComponent("services/AppLibrary.qml", {omarchyPath: root.omarchyPath});
-    if (!library)
-      return;
-    if (typeof library.sortedEntries === "function" && typeof library.launch === "function") {
-      const grid = createOmarchyComponent("plugins/dock/AppGrid.qml", {appLibrary: library, dock: gridDock});
-      if (grid && typeof grid.toggle === "function") {
-        nativeAppsGrid = grid;
-        return;
-      }
-      if (grid)
-        grid.destroy();
-    }
-    library.destroy();
-  }
-
-  QtObject {
-    id: gridDock
-
-    function isPinned(id) { return root.committedPreferences.pins.includes(id); }
-
-    function setPinned(id, pinned) {
-      if (!root.settingsReady)
-        return;
-      if (pinned) {
-        root.pinEntry(DesktopEntries.byId(id));
-      } else {
-        root.save({pins: root.committedPreferences.pins.filter(pin => pin !== id)});
-      }
-    }
-
-    function launchEntry(entry) {
-      if (entry && root.nativeAppsGrid)
-        root.nativeAppsGrid.appLibrary.launch(entry.id, entry.name);
-    }
-
-    function moveExternalDrag(screen, x, y) {
-      const panels = dockPanels.instances;
-      for (let i = 0; i < panels.length; i++) {
-        const panel = panels[i];
-        if (panel.screen === screen)
-          panel.updateGridDrag(x, y);
-        else
-          panel.clearGridDrag();
-      }
-    }
-
-    function dropExternalDrag(screen, x, y, id) {
-      const entry = DesktopEntries.byId(id);
-      if (entry && root.settingsReady) {
-        const panels = dockPanels.instances;
-        for (let i = 0; i < panels.length; i++) {
-          if (panels[i].screen !== screen)
-            continue;
-          const index = panels[i].updateGridDrag(x, y);
-          if (index >= 0)
-            root.pinDropped([entry.id], root.apps[index]?.key || "");
-          break;
-        }
-      }
-      endExternalDrag();
-    }
-
-    function endExternalDrag() {
-      const panels = dockPanels.instances;
-      for (let i = 0; i < panels.length; i++)
-        panels[i].clearGridDrag();
-    }
-  }
-
   function toggleNativeApps() {
-    if (!triedNativeApps)
-      loadNativeApps();
-    if (nativeAppsGrid) {
-      nativeAppsGrid.toggle();
-      return true;
-    }
-    return false;
+    return nativeAppsBridge.toggle();
   }
 
   function toggleAppPin(entry) {
@@ -567,101 +470,19 @@ Item {
     if (app.settings)
       return Qt.resolvedUrl("prychal-dock.svg");
     const entry = app.entry || app;
-    const icon = entry.icon || "application-x-executable";
-    const name = String(icon).replace(/\.(svg|png)$/i, "");
-    const path = root.selectedIconPaths[name];
-    if (path)
-      return Commons.Util.fileUrl(path) + "?omarchy-icons=" + root.selectedIconRevision;
-    return Quickshell.iconPath(icon, "application-x-executable");
-  }
-
-  function refreshSelectedIcons() {
-    if (selectedIconScan.running)
-      selectedIconScanQueued = true;
-    else
-      selectedIconScan.running = true;
+    return selectedIcons.iconPath(entry.icon || "application-x-executable");
   }
 
   function refreshAppVersions() {
-    if (appVersionScan.running)
-      appVersionScanQueued = true;
-    else
-      appVersionScan.running = true;
+    packageVersions.refresh();
   }
 
   function appVersion(entry) {
-    const id = String(entry && entry.id || "").replace(/\.desktop$/i, "");
-    return String(appVersions[id] || "");
+    return packageVersions.version(entry);
   }
 
-  Process {
-    id: selectedIconScan
-    command: ["bash", "-c",
-      'if [[ -d "$1" ]]; then find "$1" -maxdepth 1 -xtype f \\( -name "*.svg" -o -name "*.png" \\) -printf "%f\\t%p\\n"; fi',
-      "bash", root.selectedIconDirectory]
-    stdout: SplitParser {
-      onRead: function(line) {
-        const separator = line.indexOf("\t");
-        if (separator < 1)
-          return;
-        const fileName = line.slice(0, separator);
-        const name = fileName.replace(/\.(svg|png)$/i, "");
-        const path = line.slice(separator + 1);
-        const previous = root.pendingSelectedIconPaths[name];
-        if (name && (!previous || /\.svg$/i.test(fileName)))
-          root.pendingSelectedIconPaths[name] = path;
-      }
-    }
-    onStarted: root.pendingSelectedIconPaths = Object.create(null)
-    onExited: (exitCode, exitStatus) => {
-      if (exitCode === 0 && exitStatus === 0)
-        root.selectedIconPaths = root.pendingSelectedIconPaths;
-      else
-        console.warn("Prychal Dock: could not scan Omarchy's selected app icons");
-      if (root.selectedIconScanQueued) {
-        root.selectedIconScanQueued = false;
-        running = true;
-      }
-    }
-  }
-
-  Process {
-    id: appVersionScan
-    command: [root.omarchyPath + "/bin/omarchy-launch-versions"]
-    stdout: SplitParser {
-      onRead: function(line) {
-        const separator = line.indexOf("\t");
-        if (separator > 0)
-          root.pendingAppVersions[line.slice(0, separator)] = line.slice(separator + 1);
-      }
-    }
-    onStarted: root.pendingAppVersions = ({})
-    onExited: (exitCode, exitStatus) => {
-      if (exitCode === 0 && exitStatus === 0)
-        root.appVersions = root.pendingAppVersions;
-      else
-        console.warn("Prychal Dock: could not read installed application versions");
-      if (root.appVersionScanQueued) {
-        root.appVersionScanQueued = false;
-        running = true;
-      }
-    }
-  }
-
-  FileView {
-    path: Quickshell.env("HOME") + "/.local/state/omarchy/current/icons.revision"
-    preload: true
-    watchChanges: true
-    printErrors: false
-    onFileChanged: reload()
-    onLoaded: {
-      root.refreshSelectedIcons();
-      const revision = String(text() || "").trim().split(/\s+/)[0] || "";
-      if (revision && revision !== root.selectedIconRevision)
-        root.selectedIconRevision = revision;
-    }
-    onLoadFailed: root.refreshSelectedIcons()
-  }
+  SelectedAppIcons { id: selectedIcons }
+  AppVersions { id: packageVersions; omarchyPath: root.omarchyPath }
 
   FileView {
     path: Quickshell.env("HOME") + "/.config/omarchy/shell.json"
@@ -780,6 +601,13 @@ Item {
   DockAppsWindow {
     id: appsWindow
     dock: root
+  }
+
+  NativeAppsBridge {
+    id: nativeAppsBridge
+    dock: root
+    panels: dockPanels.instances
+    omarchyPath: root.omarchyPath
   }
 
   Variants {
