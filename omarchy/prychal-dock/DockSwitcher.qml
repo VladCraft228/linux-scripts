@@ -125,7 +125,10 @@ PanelWindow {
       clip: true
       boundsBehavior: Flickable.StopAtBounds
       keyNavigationEnabled: false
-      model: switcher.entries
+      model: ScriptModel {
+        objectProp: "key"
+        values: switcher.entries
+      }
       currentIndex: switcher.selected
       onCurrentIndexChanged: {
         if (currentIndex >= 0)

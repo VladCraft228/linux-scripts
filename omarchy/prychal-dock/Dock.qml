@@ -17,6 +17,7 @@ Item {
   property bool settingsReady: false
   property bool stockDockDisabled: false
   property var projectManifest: ({})
+  readonly property var clientsByToplevel: Model.clientMap(Hyprland.toplevels.values)
   property var sessionOrder: []
   property var startingApps: new Map()
   property int launchSerial: 0
@@ -173,7 +174,7 @@ Item {
   }
 
   function clientFor(window) {
-    return Hyprland.toplevels.values.find(client => client.wayland === window) || null;
+    return clientsByToplevel.get(window) || null;
   }
 
   function ownToplevel(host) {

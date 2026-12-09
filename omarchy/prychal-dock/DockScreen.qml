@@ -376,7 +376,10 @@ PanelWindow {
         y: panel.vertical ? Math.max(0, (strip.height - height) / 2) : 0
 
         Repeater {
-          model: panel.dock.apps
+          model: ScriptModel {
+            objectProp: "key"
+            values: panel.dock.apps
+          }
 
           Item {
             id: slot
@@ -644,20 +647,25 @@ PanelWindow {
         }
 
         Repeater {
-          model: popover.visible && popover.showPreview ? panel.popupApp.windows : []
+          model: ScriptModel {
+            objectProp: "key"
+            values: popover.visible && popover.showPreview
+              ? Model.keyedWindows(panel.popupApp.windows) : []
+          }
           Rectangle {
             id: card
             required property var modelData
+            readonly property var targetWindow: modelData.window
             width: actions.width
             height: 120
             radius: 8
             color: Commons.Util.alpha(Commons.Color.foreground, 0.08)
-            border.color: modelData.activated ? Commons.Color.accent : "transparent"
+            border.color: targetWindow.activated ? Commons.Color.accent : "transparent"
 
             MouseArea {
               anchors.fill: parent
               onClicked: {
-                panel.dock.activate(card.modelData, panel.monitor ? panel.monitor.id : -1);
+                panel.dock.activate(card.targetWindow, panel.monitor ? panel.monitor.id : -1);
                 panel.closePopup();
               }
             }
@@ -670,11 +678,11 @@ PanelWindow {
               Loader {
                 id: capture
                 anchors.fill: parent
-                active: !card.modelData.minimized && !panel.dock.isParked(card.modelData)
+                active: !card.targetWindow.minimized && !panel.dock.isParked(card.targetWindow)
                   && card.y < popupScroller.contentY + popupScroller.height
                   && card.y + card.height > popupScroller.contentY
                 sourceComponent: ScreencopyView {
-                  captureSource: card.modelData
+                  captureSource: card.targetWindow
                   constraintSize: Qt.size(330, 120)
                   paintCursor: false
                   id: liveFrame
@@ -709,7 +717,7 @@ PanelWindow {
                 anchors.fill: parent
                 visible: (!capture.item || !capture.item.hasContent) && status === Image.Ready
                 source: !capture.item || !capture.item.hasContent
-                  ? panel.dock.previewFrame(card.modelData) : ""
+                  ? panel.dock.previewFrame(card.targetWindow) : ""
                 fillMode: Image.PreserveAspectFit
               }
 
@@ -725,7 +733,7 @@ PanelWindow {
 
             Text {
               anchors { left: parent.left; right: closeWindow.left; verticalCenter: closeWindow.verticalCenter; leftMargin: 7; rightMargin: 5 }
-              text: card.modelData.title || (panel.popupApp ? panel.popupApp.key : "")
+              text: card.targetWindow.title || (panel.popupApp ? panel.popupApp.key : "")
               textFormat: Text.PlainText
               elide: Text.ElideRight
               color: Commons.Color.foreground
@@ -739,7 +747,7 @@ PanelWindow {
               height: 27
               text: "×"
               Accessible.name: "Close window"
-              onClicked: card.modelData.close()
+              onClicked: card.targetWindow.close()
             }
           }
         }

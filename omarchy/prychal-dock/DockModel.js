@@ -147,12 +147,25 @@ function switcherEntries(apps, recent, focused) {
   const entries = [];
   for (const app of apps) {
     for (const window of app.windows)
-      entries.push({ app, window });
+      entries.push({ key: window, app, window });
   }
   const rank = new Map(recent.map((window, index) => [window, index + 1]));
   if (focused)
     rank.set(focused, 0);
   return entries.sort((a, b) => (rank.get(a.window) ?? Infinity) - (rank.get(b.window) ?? Infinity));
+}
+
+function keyedWindows(windows) {
+  return windows.map(window => ({ key: window, window }));
+}
+
+function clientMap(clients) {
+  const result = new Map();
+  for (const client of clients) {
+    if (client && client.wayland)
+      result.set(client.wayland, client);
+  }
+  return result;
 }
 
 function edgeRect(side, width, height, length, thickness, inset) {
@@ -290,4 +303,12 @@ function dockObstructed(clients, dock) {
     return [x, y, width, height].every(Number.isFinite) && width > 0 && height > 0
       && overlaps(dock, {x, y, width, height});
   });
+}
+
+if (typeof module !== "undefined") {
+  module.exports = {
+    clientMap,
+    keyedWindows,
+    switcherEntries
+  };
 }
