@@ -100,7 +100,9 @@ omarchy plugin disable omarchy.dock
   log badge updates and app-ID match failures.
 - Hover over a running app for window cards. Each card activates or closes one
   window. Previews capture a frame through the compositor when available and
-  use the app icon otherwise. To update visible cards continuously while
+  crop to fill the card while preserving the window aspect ratio, and use the
+  app icon otherwise. A translucent title strip and close button remain above
+  the preview. To update visible cards continuously while
   the preview is open, enable **Live window previews** under **Behavior**.
   Up to 12 recent thumbnails stay in memory for windows the compositor can no
   longer capture. No screenshots are saved to disk.

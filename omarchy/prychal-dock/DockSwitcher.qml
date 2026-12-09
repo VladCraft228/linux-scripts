@@ -145,6 +145,7 @@ PanelWindow {
           id: capture
           anchors.fill: parent
           anchors.margins: 3
+          clip: true
           active: switcher.visible && switcher.dock.preferences.previews
             && !!card.targetWindow && !card.targetWindow.minimized
             && !switcher.dock.isParked(card.targetWindow) && card.inViewport
@@ -155,9 +156,11 @@ PanelWindow {
             live: false
             paintCursor: false
             visible: hasContent
-            readonly property real ratio: sourceSize.width / Math.max(1, sourceSize.height)
-            width: Math.min(parent.width, parent.height * ratio)
-            height: width / Math.max(0.01, ratio)
+            readonly property real ratio: sourceSize.width > 0 && sourceSize.height > 0
+              ? sourceSize.width / sourceSize.height
+              : parent.width / Math.max(1, parent.height)
+            width: Math.max(parent.width, parent.height * ratio)
+            height: Math.max(parent.height, parent.width / Math.max(0.01, ratio))
           }
         }
 
@@ -168,20 +171,22 @@ PanelWindow {
           source: switcher.dock.preferences.previews && card.targetWindow
             && (!capture.item || !capture.item.hasContent)
             ? switcher.dock.previewFrame(card.targetWindow) : ""
-          fillMode: Image.PreserveAspectFit
+          fillMode: Image.PreserveAspectCrop
+          smooth: true
         }
 
         Rectangle {
           anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: 3 }
-          height: 34
-          radius: 5
-          color: Commons.Util.alpha(Commons.Color.background, 0.94)
+          z: 1
+          height: 30
+          radius: 4
+          color: Commons.Util.alpha(Commons.Color.background, 0.76)
 
           Image {
             id: icon
             anchors { left: parent.left; leftMargin: 6; verticalCenter: parent.verticalCenter }
-            width: 22
-            height: 22
+            width: 20
+            height: 20
             source: switcher.dock.iconFor(card.modelData.app)
             fillMode: Image.PreserveAspectFit
           }
@@ -199,6 +204,7 @@ PanelWindow {
             elide: Text.ElideRight
             color: Commons.Color.foreground
             font.family: Commons.Style.font.family
+            font.pixelSize: Commons.Style.font.body
           }
         }
 
@@ -212,13 +218,27 @@ PanelWindow {
         }
 
         ToolButton {
-          z: 1
+          id: closeButton
+          z: 2
           anchors { top: parent.top; right: parent.right; margins: 6 }
           width: 28
           height: 28
           focusPolicy: Qt.NoFocus
           text: "×"
           Accessible.name: "Close window"
+          font.pixelSize: 20
+          contentItem: Text {
+            text: closeButton.text
+            color: Commons.Color.foreground
+            font: closeButton.font
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+          }
+          background: Rectangle {
+            radius: 5
+            color: Commons.Util.alpha(Commons.Color.background, closeButton.hovered ? 0.92 : 0.68)
+            border.color: Commons.Util.alpha(Commons.Color.foreground, 0.28)
+          }
           onClicked: switcher.closeWindow(card.index)
         }
 
