@@ -19,7 +19,8 @@ PanelWindow {
     return special && special.id !== 0 ? [workspace.id, special.id] : [workspace.id];
   }
   readonly property int iconSize: dock.preferences.iconSize
-  readonly property int iconInset: dock.preferences.edgePadding + dock.preferences.borderPadding
+  readonly property int iconInset: dock.preferences.edgePadding
+  readonly property int borderInset: dock.preferences.borderPadding
   readonly property int launchLift: 9
   readonly property int slotSize: iconSize + dock.preferences.spacing
   readonly property string side: dock.preferences.position
@@ -292,12 +293,15 @@ PanelWindow {
 
   Item {
     id: shelf
-    readonly property int baseThickness: panel.iconSize + panel.iconInset * 2 + 2
+    readonly property int baseThickness: panel.iconSize
+      + (panel.iconInset + panel.borderInset) * 2 + 2
     readonly property int reservedThickness: Model.reservedDockThickness(panel.iconSize,
-      panel.dock.preferences.magnification, panel.iconInset, panel.launchLift, baseThickness)
+      panel.dock.preferences.magnification,
+      panel.iconInset + panel.borderInset, panel.launchLift, baseThickness)
     readonly property int thickness: Math.max(baseThickness + 31, reservedThickness)
     readonly property int length: Math.min(Math.max(84, (panel.vertical ? parent.height : parent.width) - 24),
-      Math.max(106, panel.dock.apps.length * panel.slotSize + panel.iconInset * 2 + 18))
+      Math.max(106, panel.dock.apps.length * panel.slotSize
+        + (panel.iconInset + panel.borderInset) * 2 + 18))
     property real hiddenProgress: panel.revealed ? 0 : 1
     readonly property var geometry: Model.edgeRect(panel.side, parent.width, parent.height, length,
       thickness, panel.inset - hiddenProgress * (thickness + panel.inset))
@@ -336,10 +340,10 @@ PanelWindow {
       id: strip
       anchors {
         fill: parent
-        leftMargin: panel.side === "right" ? 0 : panel.iconInset
-        rightMargin: panel.side === "left" ? 0 : panel.iconInset
-        topMargin: panel.side === "bottom" ? 0 : panel.iconInset
-        bottomMargin: panel.side === "top" ? 0 : panel.iconInset
+        leftMargin: (panel.side === "right" ? 0 : panel.iconInset) + panel.borderInset
+        rightMargin: (panel.side === "left" ? 0 : panel.iconInset) + panel.borderInset
+        topMargin: (panel.side === "bottom" ? 0 : panel.iconInset) + panel.borderInset
+        bottomMargin: (panel.side === "top" ? 0 : panel.iconInset) + panel.borderInset
       }
       contentWidth: panel.vertical ? width : appRow.width
       contentHeight: panel.vertical ? appRow.height : height

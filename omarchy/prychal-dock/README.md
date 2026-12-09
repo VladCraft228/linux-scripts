@@ -105,7 +105,9 @@ omarchy plugin disable omarchy.dock
   menu. **Panel** controls the screen edge, offset, icon padding, colors,
   transparency, border and corners. Icon padding defaults to 8 px and can be
   set from 0 to 24 px. Border padding adds extra inward space between the dock
-  border and icons, defaulting to 0 px and ranging from 0 to 24 px. **Icons**
+  border and icons on all four sides, including the top, defaulting to 0 px
+  and ranging from 0 to 24 px. Icon padding and border padding are independent.
+  **Icons**
   controls size, spacing, magnification and app pinning.
   **Neighbor magnification** sets the share of the hovered icon's zoom applied
   to its closest neighbors. **Behavior** controls previews, auto-hide timing,

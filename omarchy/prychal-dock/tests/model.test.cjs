@@ -73,6 +73,14 @@ test("edge padding contributes equally to reserved thickness at every dock edge"
   }
 });
 
+test("icon padding and border padding remain independent", () => {
+  const settings = Model.settings({edgePadding: 8, borderPadding: 12}, []);
+
+  assert.equal(settings.edgePadding, 8);
+  assert.equal(settings.borderPadding, 12);
+  assert.equal(settings.edgePadding + settings.borderPadding, 20);
+});
+
 test("grid switcher navigation moves by column and wraps", () => {
   assert.equal(Model.switcherStep(-1, 8, 1, 3, false), 0);
   assert.equal(Model.switcherStep(2, 8, 1, 3, false), 3);
