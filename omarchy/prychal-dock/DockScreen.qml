@@ -395,6 +395,8 @@ PanelWindow {
             readonly property int distance: panel.hoverIndex < 0 ? 3 : Math.abs(index - panel.hoverIndex)
             readonly property bool active: modelData.settings ? panel.dock.settingsOpen && panel.dock.settingsActive
               : modelData.windows.some(window => window.activated)
+            readonly property bool allParked: Model.allWindowsParked(modelData.windows,
+              window => panel.dock.isParked(window))
             z: dragged ? 10 : distance < 3 ? 3 - distance : 0
             width: panel.vertical ? strip.width : panel.slotSize
             height: panel.vertical ? panel.slotSize : strip.height
@@ -440,6 +442,7 @@ PanelWindow {
                 sourceSize.width: 96
                 sourceSize.height: 96
                 fillMode: Image.PreserveAspectFit
+                opacity: slot.allParked ? 0.58 : 1
                 transformOrigin: ({bottom: Item.Bottom, top: Item.Top, left: Item.Left, right: Item.Right})[panel.side]
                 scale: Model.magnifiedScale(slot.distance, panel.dock.preferences.magnification,
                   panel.dock.preferences.neighborMagnification)
@@ -497,8 +500,12 @@ PanelWindow {
                 x: panel.vertical ? (panel.nearEdge ? 1 : slot.width - width - 1) : (slot.width - width) / 2
                 y: panel.vertical ? (slot.height - height) / 2 : (panel.nearEdge ? 1 : slot.height - height - 1)
                 radius: style === "square" || style === "line" ? 0 : thickness / 2
-                color: slot.active ? (panel.dock.preferences.activeColor ?? Commons.Color.accent)
-                  : (panel.dock.preferences.runningColor ?? Commons.Util.alpha(Commons.Color.foreground, 0.55))
+                color: slot.allParked ? "transparent"
+                  : slot.active ? (panel.dock.preferences.activeColor ?? Commons.Color.accent)
+                    : (panel.dock.preferences.runningColor ?? Commons.Util.alpha(Commons.Color.foreground, 0.55))
+                border.width: slot.allParked ? 1 : 0
+                border.color: Commons.Util.alpha(panel.dock.preferences.runningColor
+                  ?? Commons.Color.foreground, 0.72)
               }
             }
 

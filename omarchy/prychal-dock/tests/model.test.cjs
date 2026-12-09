@@ -43,3 +43,19 @@ test("urgent addresses normalize prefixes and clear without mutating prior state
   assert.equal(Model.isUrgent(Model.updateUrgentAddresses(urgent, "A1B2", false), "0xa1b2"), false);
   assert.equal(Model.updateUrgentAddresses(urgent, "not-an-address", true), urgent);
 });
+
+test("all-parked state requires at least one window and every window parked", () => {
+  assert.equal(Model.allWindowsParked([], () => true), false);
+  assert.equal(Model.allWindowsParked([1, 2], window => window === 1), false);
+  assert.equal(Model.allWindowsParked([1, 2], () => true), true);
+});
+
+test("restore-all command validates addresses and preserves fullscreen restore tags", () => {
+  assert.equal(Model.restoreAllCommand(["invalid"]), "");
+  const command = Model.restoreAllCommand(["0x1a", "1a"]);
+
+  assert.match(command, /special:minimized/);
+  assert.match(command, /follow = false/);
+  assert.match(command, /fullscreen_state/);
+  assert.equal((command.match(/address:0x1a/g) || []).length, 1);
+});

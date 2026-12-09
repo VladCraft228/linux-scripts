@@ -231,6 +231,15 @@ Item {
     return !!(client && client.workspace && client.workspace.name === "special:minimized");
   }
 
+  function restoreAll() {
+    const addresses = Hyprland.toplevels.values
+      .filter(client => client.workspace && client.workspace.name === "special:minimized")
+      .map(client => client.address);
+    const command = Model.restoreAllCommand(addresses);
+    if (command)
+      Hyprland.dispatch(command);
+  }
+
   function activate(window, monitorId, toggleMinimize) {
     if (!window)
       return;
@@ -533,6 +542,7 @@ Item {
   IpcHandler {
     target: "vladcraft228.prychal-dock"
     function apps(): void { root.toggleApps(); }
+    function restoreAll(): void { root.restoreAll(); }
     function version(): string {
       return settingsWindow.aboutVersion || "unavailable";
     }

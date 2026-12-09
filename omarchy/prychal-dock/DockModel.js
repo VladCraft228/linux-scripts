@@ -189,6 +189,48 @@ function isUrgent(addresses, address) {
   return /^[0-9a-f]{1,16}$/.test(key) && addresses.has(key);
 }
 
+function allWindowsParked(windows, isParked) {
+  return windows.length > 0 && windows.every(isParked);
+}
+
+function restoreAllCommand(addresses) {
+  const selectors = Array.from(new Set(addresses.map(windowSelector).filter(Boolean)));
+  if (!selectors.length)
+    return "";
+  const selectorsLua = "{" + selectors.map(selector => JSON.stringify(selector)).join(", ") + "}";
+
+  return `function()
+    local monitor = hl.get_active_monitor()
+    local workspace = monitor and monitor.active_workspace
+    if not workspace then return end
+    for _, selector in ipairs(${selectorsLua}) do
+      local window = hl.get_window(selector)
+      if window and window.workspace and window.workspace.name == "special:minimized" then
+        local restoreInternal, restoreClient, restoreTag
+        for _, tag in ipairs(window.tags or {}) do
+          local internal, client = tag:match("^prychal%-fullscreen%-([1-3])%-([0-3])%*?$")
+          if internal then
+            restoreInternal, restoreClient = tonumber(internal), tonumber(client)
+            restoreTag = "prychal-fullscreen-" .. internal .. "-" .. client
+            break
+          end
+        end
+        local moved = hl.dispatch(hl.dsp.window.move({
+          workspace = workspace, follow = false, window = selector }))
+        if moved and moved.ok == false then return moved end
+        if restoreTag then
+          if window.fullscreen ~= restoreInternal or window.fullscreen_client ~= restoreClient then
+            local restored = hl.dispatch(hl.dsp.window.fullscreen_state({
+              internal = restoreInternal, client = restoreClient, action = "set", window = selector }))
+            if restored and restored.ok == false then return restored end
+          end
+          hl.dispatch(hl.dsp.window.tag({ tag = "-" .. restoreTag, window = selector }))
+        end
+      end
+    end
+  end`.replace(/\n\s*/g, " ");
+}
+
 function edgeRect(side, width, height, length, thickness, inset) {
   if (side === "left" || side === "right") {
     return {x: side === "left" ? inset : width - thickness - inset,
@@ -328,9 +370,11 @@ function dockObstructed(clients, dock) {
 
 if (typeof module !== "undefined") {
   module.exports = {
+    allWindowsParked,
     clientMap,
     isUrgent,
     keyedWindows,
+    restoreAllCommand,
     switcherEntries,
     timings,
     updateUrgentAddresses
