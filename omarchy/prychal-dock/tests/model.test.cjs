@@ -34,6 +34,16 @@ test("switcher entries are keyed by window and preserve recent ordering", () => 
   ]);
 });
 
+test("window cycling wraps and chooses an endpoint when current window is elsewhere", () => {
+  const windows = [{}, {}, {}];
+
+  assert.equal(Model.nextWindow(windows, windows[0], 1), windows[1]);
+  assert.equal(Model.nextWindow(windows, windows[0], -1), windows[2]);
+  assert.equal(Model.nextWindow(windows, {}, 1), windows[0]);
+  assert.equal(Model.nextWindow(windows, {}, -1), windows[2]);
+  assert.equal(Model.nextWindow([], null, 1), null);
+});
+
 test("urgent addresses normalize prefixes and clear without mutating prior state", () => {
   const initial = new Set();
   const urgent = Model.updateUrgentAddresses(initial, "0xA1B2", true);

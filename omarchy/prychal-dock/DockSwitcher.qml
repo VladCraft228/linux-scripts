@@ -242,7 +242,12 @@ PanelWindow {
           onClicked: switcher.closeWindow(card.index)
         }
 
-        TapHandler { onTapped: switcher.selected = card.index }
+        TapHandler {
+          onTapped: {
+            switcher.selected = card.index;
+            switcher.commit();
+          }
+        }
       }
     }
   }

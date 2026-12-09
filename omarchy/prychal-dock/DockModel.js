@@ -159,6 +159,14 @@ function switcherEntries(apps, recent, focused) {
   return entries.sort((a, b) => (rank.get(a.window) ?? Infinity) - (rank.get(b.window) ?? Infinity));
 }
 
+function nextWindow(windows, focused, direction) {
+  if (!windows.length)
+    return null;
+  const index = windows.indexOf(focused);
+  const start = index < 0 ? (direction > 0 ? -1 : 0) : index;
+  return windows[(start + (direction > 0 ? 1 : -1) + windows.length) % windows.length];
+}
+
 function keyedWindows(windows) {
   return windows.map(window => ({ key: window, window }));
 }
@@ -374,6 +382,7 @@ if (typeof module !== "undefined") {
     clientMap,
     isUrgent,
     keyedWindows,
+    nextWindow,
     restoreAllCommand,
     switcherEntries,
     timings,

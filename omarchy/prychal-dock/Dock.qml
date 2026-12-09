@@ -362,6 +362,15 @@ Item {
       launchEntry(app.entry);
   }
 
+  function cycleAppWindow(app, direction, monitorId) {
+    if (!app || app.windows.length < 2)
+      return;
+    const focused = Hyprland.activeToplevel?.wayland;
+    const window = Model.nextWindow(app.windows, focused, direction);
+    if (window)
+      activate(window, monitorId, false);
+  }
+
   function notifyLaunchFailure(name, detail) {
     const description = detail.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     Quickshell.execDetached(["omarchy-notification-send", "--app-name", "Prychal Dock",
@@ -543,6 +552,10 @@ Item {
     target: "vladcraft228.prychal-dock"
     function apps(): void { root.toggleApps(); }
     function restoreAll(): void { root.restoreAll(); }
+    function reveal(): void {
+      for (const panel of dockPanels.instances)
+        panel.reveal();
+    }
     function version(): string {
       return settingsWindow.aboutVersion || "unavailable";
     }

@@ -171,6 +171,12 @@ PanelWindow {
     gridDrag = false;
   }
 
+  function reveal() {
+    hideDelay.stop();
+    revealed = true;
+    hideDelay.restart();
+  }
+
   function trackFileDrag(event) {
     const paths = Model.localDropPaths(event.urls || []);
     const launches = Model.desktopDropPaths(paths);
@@ -512,7 +518,7 @@ PanelWindow {
             MouseArea {
               id: iconMouse
               anchors.fill: parent
-              acceptedButtons: Qt.LeftButton | Qt.RightButton
+              acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
               preventStealing: true
               Keys.onEscapePressed: if (slot.dragged) panel.finishDrag(false)
               onPressed: mouse => {
@@ -544,11 +550,24 @@ PanelWindow {
                 }
               }
               onCanceled: if (slot.dragged) panel.finishDrag(false)
+              onWheel: wheel => {
+                if (slot.modelData.windows.length < 2)
+                  return;
+                const delta = wheel.angleDelta.y || wheel.angleDelta.x;
+                if (!delta)
+                  return;
+                panel.dock.cycleAppWindow(slot.modelData, delta > 0 ? -1 : 1,
+                  panel.monitor ? panel.monitor.id : -1);
+                wheel.accepted = true;
+              }
               onClicked: mouse => {
                 if (slot.moved)
                   return;
                 if (mouse.button === Qt.RightButton) {
                   panel.openPopup("menu", slot.modelData, panel.popupCoordinate(slot));
+                } else if (mouse.button === Qt.MiddleButton) {
+                  if (slot.modelData.entry)
+                    panel.dock.launchEntry(slot.modelData.entry);
                 } else {
                   panel.closePopup();
                   panel.dock.primaryClick(slot.modelData, panel.screen, panel.monitor ? panel.monitor.id : -1);
