@@ -13,17 +13,24 @@ PanelWindow {
   property var entries: []
   property int selected: -1
   property int targetMonitor: -1
+  readonly property bool gridMode: dock.preferences.switcherLayout === "grid"
+  readonly property int gridColumns: Math.max(1, Math.floor((implicitWidth - 16) / 228))
+  readonly property int gridRows: Math.min(3, Math.max(1, Math.ceil(entries.length / gridColumns)))
 
   visible: entries.length > 0
-  implicitWidth: Math.max(160, Math.min(screen ? screen.width - 32 : 960, 960, entries.length * 228 + 16))
-  implicitHeight: 176
+  implicitWidth: gridMode
+    ? Math.max(160, Math.floor((screen ? screen.width : 960) * 0.9))
+    : Math.max(160, Math.min(screen ? screen.width - 32 : 960, 960, entries.length * 228 + 16))
+  implicitHeight: gridMode
+    ? Math.max(160, Math.min(screen ? screen.height * 0.9 : 600, gridRows * 160 + 16))
+    : 176
   color: "transparent"
   exclusionMode: ExclusionMode.Ignore
   WlrLayershell.namespace: "prychal-switcher"
   WlrLayershell.layer: WlrLayer.Overlay
   WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
 
-  function step(direction) {
+  function step(direction, vertical = false) {
     if (!entries.length) {
       const monitor = Hyprland.focusedMonitor;
       const focused = Hyprland.activeToplevel?.wayland;
@@ -40,10 +47,7 @@ PanelWindow {
       entries = candidates;
       keyTarget.forceActiveFocus();
     }
-    if (selected === -1)
-      selected = direction > 0 ? 0 : entries.length - 1;
-    else
-      selected = (selected + direction + entries.length) % entries.length;
+    selected = Model.switcherStep(selected, entries.length, direction, gridColumns, gridMode && vertical);
   }
 
   function cancel() {
@@ -108,6 +112,8 @@ PanelWindow {
     Keys.onEscapePressed: switcher.cancel()
     Keys.onLeftPressed: switcher.step(-1)
     Keys.onRightPressed: switcher.step(1)
+    Keys.onUpPressed: if (switcher.gridMode) switcher.step(-1, true)
+    Keys.onDownPressed: if (switcher.gridMode) switcher.step(1, true)
     Keys.onReleased: event => {
       if (event.key === Qt.Key_Alt || event.key === Qt.Key_AltGr) {
         event.accepted = true
@@ -115,46 +121,22 @@ PanelWindow {
       }
     }
 
-    ListView {
-      id: tiles
-      anchors.fill: parent
-      anchors.margins: 8
-      anchors.bottomMargin: 16
-      orientation: ListView.Horizontal
-      spacing: 8
-      clip: true
-      boundsBehavior: Flickable.StopAtBounds
-      keyNavigationEnabled: false
-      model: ScriptModel {
-        objectProp: "key"
-        values: switcher.entries
-      }
-      currentIndex: switcher.selected
-      onCurrentIndexChanged: {
-        if (currentIndex >= 0)
-          positionViewAtIndex(currentIndex, ListView.Contain)
-      }
-      ScrollBar.horizontal: ScrollBar { policy: ScrollBar.AsNeeded }
+    Component {
+      id: cardDelegate
 
-      WheelHandler {
-        target: null
-        onWheel: event => {
-          const delta = event.pixelDelta.x || event.pixelDelta.y
-            || (event.angleDelta.x || event.angleDelta.y) / 2
-          const end = tiles.originX + Math.max(0, tiles.contentWidth - tiles.width)
-          tiles.contentX = Math.max(tiles.originX, Math.min(end, tiles.contentX - delta))
-          event.accepted = true
-        }
-      }
-
-      delegate: Rectangle {
+      Rectangle {
         id: card
         required property var modelData
         required property int index
         readonly property var targetWindow: modelData.window
         readonly property bool selected: index === switcher.selected
-        width: Math.min(220, tiles.width)
-        height: tiles.height - 6
+        readonly property bool inViewport: switcher.gridMode
+          ? card.y < gridTiles.contentY + gridTiles.height
+            && card.y + card.height > gridTiles.contentY
+          : card.x < tiles.contentX + tiles.width
+            && card.x + card.width > tiles.contentX
+        width: switcher.gridMode ? Math.max(140, gridTiles.cellWidth - 8) : Math.min(220, tiles.width)
+        height: switcher.gridMode ? gridTiles.cellHeight - 8 : tiles.height - 6
         clip: true
         radius: 8
         color: Commons.Util.alpha(Commons.Color.foreground, 0.08)
@@ -165,9 +147,7 @@ PanelWindow {
           anchors.margins: 3
           active: switcher.visible && switcher.dock.preferences.previews
             && !!card.targetWindow && !card.targetWindow.minimized
-            && !switcher.dock.isParked(card.targetWindow)
-            && card.x < tiles.contentX + tiles.width
-            && card.x + card.width > tiles.contentX
+            && !switcher.dock.isParked(card.targetWindow) && card.inViewport
 
           sourceComponent: ScreencopyView {
             anchors.centerIn: parent
@@ -249,6 +229,64 @@ PanelWindow {
           }
         }
       }
+    }
+
+    ListView {
+      id: tiles
+      visible: !switcher.gridMode
+      anchors.fill: parent
+      anchors.margins: 8
+      anchors.bottomMargin: 16
+      orientation: ListView.Horizontal
+      spacing: 8
+      clip: true
+      boundsBehavior: Flickable.StopAtBounds
+      keyNavigationEnabled: false
+      model: ScriptModel {
+        objectProp: "key"
+        values: switcher.gridMode ? [] : switcher.entries
+      }
+      currentIndex: switcher.selected
+      onCurrentIndexChanged: {
+        if (currentIndex >= 0)
+          positionViewAtIndex(currentIndex, ListView.Contain)
+      }
+      ScrollBar.horizontal: ScrollBar { policy: ScrollBar.AsNeeded }
+
+      WheelHandler {
+        target: null
+        onWheel: event => {
+          const delta = event.pixelDelta.x || event.pixelDelta.y
+            || (event.angleDelta.x || event.angleDelta.y) / 2
+          const end = tiles.originX + Math.max(0, tiles.contentWidth - tiles.width)
+          tiles.contentX = Math.max(tiles.originX, Math.min(end, tiles.contentX - delta))
+          event.accepted = true
+        }
+      }
+
+      delegate: cardDelegate
+    }
+
+    GridView {
+      id: gridTiles
+      visible: switcher.gridMode
+      anchors.fill: parent
+      anchors.margins: 8
+      clip: true
+      boundsBehavior: Flickable.StopAtBounds
+      cellWidth: width / switcher.gridColumns
+      cellHeight: 160
+      model: ScriptModel {
+        objectProp: "key"
+        values: switcher.gridMode ? switcher.entries : []
+      }
+      currentIndex: switcher.selected
+      onCurrentIndexChanged: {
+        if (currentIndex >= 0)
+          positionViewAtIndex(currentIndex, GridView.Contain)
+      }
+      ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+      delegate: cardDelegate
     }
   }
 }

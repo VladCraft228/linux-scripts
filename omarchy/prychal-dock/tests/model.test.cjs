@@ -44,6 +44,21 @@ test("window cycling wraps and chooses an endpoint when current window is elsewh
   assert.equal(Model.nextWindow([], null, 1), null);
 });
 
+test("switcher layout setting defaults old settings to carousel", () => {
+  assert.equal(Model.settings({}, []).switcherLayout, "carousel");
+  assert.equal(Model.settings({switcherLayout: "grid"}, []).switcherLayout, "grid");
+  assert.equal(Model.settings({switcherLayout: "unknown"}, []).switcherLayout, "carousel");
+});
+
+test("grid switcher navigation moves by column and wraps", () => {
+  assert.equal(Model.switcherStep(-1, 8, 1, 3, false), 0);
+  assert.equal(Model.switcherStep(2, 8, 1, 3, false), 3);
+  assert.equal(Model.switcherStep(2, 8, 1, 3, true), 5);
+  assert.equal(Model.switcherStep(5, 8, 1, 3, true), 0);
+  assert.equal(Model.switcherStep(0, 8, -1, 3, true), 5);
+  assert.equal(Model.switcherStep(0, 0, 1, 3, true), -1);
+});
+
 test("app picker searches generic name, keywords, and comment", () => {
   const apps = [
     {id: "org.firefox", name: "Browser", genericName: "Web Browser"},

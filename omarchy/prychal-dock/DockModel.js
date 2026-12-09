@@ -51,7 +51,8 @@ function settings(value, initialPins) {
     reserveSpace: input.reserveSpace === true,
     autoHideMode: input.autoHideMode === "workspace" ? "workspace" : "overlap",
     previews: input.previews !== false,
-    livePreviews: input.livePreviews === true
+    livePreviews: input.livePreviews === true,
+    switcherLayout: ["carousel", "grid"].includes(input.switcherLayout) ? input.switcherLayout : "carousel"
   };
 }
 
@@ -171,6 +172,15 @@ function nextWindow(windows, focused, direction) {
   const index = windows.indexOf(focused);
   const start = index < 0 ? (direction > 0 ? -1 : 0) : index;
   return windows[(start + (direction > 0 ? 1 : -1) + windows.length) % windows.length];
+}
+
+function switcherStep(index, count, direction, columns, vertical) {
+  if (count < 1)
+    return -1;
+  if (index < 0)
+    return direction > 0 ? 0 : count - 1;
+  const distance = vertical ? Math.max(1, columns) : 1;
+  return (index + direction * distance % count + count) % count;
 }
 
 function keyedWindows(windows) {
@@ -404,7 +414,9 @@ if (typeof module !== "undefined") {
     matchingApps,
     nextWindow,
     restoreAllCommand,
+    settings,
     switcherEntries,
+    switcherStep,
     timings,
     updateUrgentAddresses
   };

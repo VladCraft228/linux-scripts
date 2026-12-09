@@ -631,6 +631,13 @@ Column {
         checked: settings.dock.preferences.livePreviews
         onToggled: settings.dock.save({livePreviews: checked})
       }
+      SettingsChoice {
+        label: "Switcher layout"
+        values: ["carousel", "grid"]
+        labels: ["Carousel", "Grid"]
+        selected: settings.dock.preferences.switcherLayout
+        onChosen: value => settings.dock.save({switcherLayout: value})
+      }
       SettingSlider {
         label: "Hide delay"
         key: "hideDelay"
