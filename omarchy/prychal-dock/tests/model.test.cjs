@@ -74,8 +74,10 @@ test("grid switcher navigation moves by column and wraps", () => {
   assert.equal(Model.switcherStep(-1, 8, 1, 3, false), 0);
   assert.equal(Model.switcherStep(2, 8, 1, 3, false), 3);
   assert.equal(Model.switcherStep(2, 8, 1, 3, true), 5);
-  assert.equal(Model.switcherStep(5, 8, 1, 3, true), 0);
-  assert.equal(Model.switcherStep(0, 8, -1, 3, true), 5);
+  assert.equal(Model.switcherStep(5, 8, 1, 3, true), 7);
+  assert.equal(Model.switcherStep(7, 8, 1, 3, true), 1);
+  assert.equal(Model.switcherStep(0, 8, -1, 3, true), 6);
+  assert.equal(Model.switcherStep(0, 8, -1, 3, false), 7);
   assert.equal(Model.switcherStep(0, 0, 1, 3, true), -1);
 });
 

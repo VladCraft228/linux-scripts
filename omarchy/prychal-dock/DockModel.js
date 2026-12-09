@@ -183,8 +183,14 @@ function switcherStep(index, count, direction, columns, vertical) {
     return -1;
   if (index < 0)
     return direction > 0 ? 0 : count - 1;
-  const distance = vertical ? Math.max(1, columns) : 1;
-  return (index + direction * distance % count + count) % count;
+  if (!vertical)
+    return (index + direction + count) % count;
+  const columnCount = Math.max(1, columns);
+  const rowCount = Math.ceil(count / columnCount);
+  const row = Math.floor(index / columnCount);
+  const column = index % columnCount;
+  const nextRow = (row + direction + rowCount) % rowCount;
+  return Math.min(nextRow * columnCount + column, count - 1);
 }
 
 function busctlMessage(line) {
