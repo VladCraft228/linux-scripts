@@ -1,5 +1,11 @@
 const timings = Object.freeze({
-  settingsSave: 300
+  settingsSaveMs: 300,
+  launchTimeoutMs: 5000,
+  launchFailureGraceMs: 350,
+  popupHoverMs: 350,
+  popupGraceMs: 240,
+  fileHoverMs: 550,
+  hideDelayDefaultMs: 550
 });
 
 function normalizeId(value) {
@@ -39,7 +45,7 @@ function settings(value, initialPins) {
     cornerRadius: Number.isInteger(input.cornerRadius) ? integer(input.cornerRadius, 16, 0, 40) : null,
     magnification: integer(input.magnification, 55, 0, 100),
     neighborMagnification: integer(input.neighborMagnification, 16, 0, 50),
-    hideDelay: integer(input.hideDelay, 550, 0, 3000),
+    hideDelay: integer(input.hideDelay, timings.hideDelayDefaultMs, 0, 3000),
     animationDuration: integer(input.animationDuration, 135, 60, 500),
     autoHide: input.autoHide !== false,
     reserveSpace: input.reserveSpace === true,

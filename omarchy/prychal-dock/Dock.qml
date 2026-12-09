@@ -390,7 +390,11 @@ Item {
 
     const key = Model.normalizeId(entry.id);
     const serial = ++launchSerial;
-    const start = { serial, windows: apps.find(app => app.key === key)?.windows || [], expires: Date.now() + 5000 };
+    const start = {
+      serial,
+      windows: apps.find(app => app.key === key)?.windows || [],
+      expires: Date.now() + Model.timings.launchTimeoutMs
+    };
     const pending = new Map(startingApps);
     pending.set(key, start);
     startingApps = pending;
@@ -417,7 +421,9 @@ Item {
 
     // Hyprland can report the new window shortly after the launcher exits.
     const pending = new Map(startingApps);
-    pending.set(key, Object.assign({}, active, {failure: {name, detail, due: Date.now() + 350}}));
+    pending.set(key, Object.assign({}, active, {
+      failure: {name, detail, due: Date.now() + Model.timings.launchFailureGraceMs}
+    }));
     startingApps = pending;
   }
 
@@ -556,27 +562,20 @@ Item {
       for (const panel of dockPanels.instances)
         panel.reveal();
     }
-    function version(): string {
-      return settingsWindow.aboutVersion || "unavailable";
-    }
     function nativeApps(): void {
       if (!root.toggleNativeApps())
         root.toggleApps();
     }
-    function captionVersion(): string {
-      return settingsWindow.aboutVersion || "unavailable";
-    }
-    function layoutVersion(): string {
-      return settingsWindow.aboutVersion || "unavailable";
-    }
-    function windowInterfaceVersion(): string {
-      return appsWindow.title === "Prychal Dock Apps" ? (settingsWindow.aboutVersion || "unavailable") : "unavailable";
-    }
-    function interfaceVersion(): string {
-      return appsWindow.tileInterface ? (settingsWindow.aboutVersion || "unavailable") : "unavailable";
-    }
-    function settingsVersion(): string {
-      return settingsWindow.keyboardSettings ? (settingsWindow.aboutVersion || "unavailable") : "unavailable";
+    function info(): string {
+      const version = settingsWindow.aboutVersion || "unavailable";
+      return JSON.stringify({
+        version,
+        captionVersion: version,
+        layoutVersion: version,
+        windowInterfaceVersion: appsWindow.title === "Prychal Dock Apps" ? version : "unavailable",
+        interfaceVersion: appsWindow.tileInterface ? version : "unavailable",
+        settingsVersion: settingsWindow.keyboardSettings ? version : "unavailable"
+      });
     }
   }
 
@@ -622,7 +621,7 @@ Item {
 
   Timer {
     id: settingsSave
-    interval: Model.timings.settingsSave
+    interval: Model.timings.settingsSaveMs
     onTriggered: {
       root.ownSettingsWrite = JSON.stringify(root.committedPreferences, null, 2) + "\n";
       settingsFile.setText(root.ownSettingsWrite);

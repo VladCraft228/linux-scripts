@@ -206,7 +206,7 @@ PanelWindow {
 
   Timer {
     id: fileHoverDelay
-    interval: 550
+    interval: Model.timings.fileHoverMs
     onTriggered: {
       const app = panel.dock.apps.find(item => item.key === panel.fileHoverKey);
       if (app && app.windows.length) {
@@ -249,7 +249,7 @@ PanelWindow {
 
   Timer {
     id: popupGrace
-    interval: 240
+    interval: Model.timings.popupGraceMs
     onTriggered: panel.maybeClosePopup()
   }
 
@@ -257,7 +257,7 @@ PanelWindow {
     id: hoverDelay
     property string appKey
     property real center
-    interval: 350
+    interval: Model.timings.popupHoverMs
     onTriggered: {
       const app = panel.dock.apps.find(item => item.key === appKey);
       if (app && panel.hoverKey === appKey && shelfHover.hovered) {
