@@ -53,6 +53,23 @@ test("switcher layout setting defaults old settings to carousel", () => {
   assert.equal(Model.settings({}, []).countOtherApps, true);
 });
 
+test("edge padding defaults to 8 and clamps to the supported range", () => {
+  assert.equal(Model.settings({}, []).edgePadding, 8);
+  assert.equal(Model.settings({edgePadding: -2}, []).edgePadding, 0);
+  assert.equal(Model.settings({edgePadding: 30}, []).edgePadding, 24);
+  assert.equal(Model.settings({edgePadding: 8.5}, []).edgePadding, 8);
+});
+
+test("edge padding contributes equally to reserved thickness at every dock edge", () => {
+  const padding = 16;
+  const baseThickness = 44 + padding * 2 + 2;
+  const reserved = Model.reservedDockThickness(44, 55, padding, 9, baseThickness);
+  for (const side of ["bottom", "top", "left", "right"]) {
+    const rect = Model.edgeRect(side, 1920, 1080, 400, reserved, 0);
+    assert.equal(side === "left" || side === "right" ? rect.width : rect.height, reserved);
+  }
+});
+
 test("grid switcher navigation moves by column and wraps", () => {
   assert.equal(Model.switcherStep(-1, 8, 1, 3, false), 0);
   assert.equal(Model.switcherStep(2, 8, 1, 3, false), 3);

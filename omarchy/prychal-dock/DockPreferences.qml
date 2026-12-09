@@ -584,6 +584,7 @@ Column {
         }
       }
       SettingSlider { label: "Icon size"; key: "iconSize"; from: 32; to: 64 }
+      SettingSlider { label: "Icon padding"; key: "edgePadding"; from: 0; to: 24; step: 1; suffix: " px" }
       SettingSlider { label: "Icon spacing"; key: "spacing"; from: 0; to: 26 }
       SettingSlider { label: "Magnification"; key: "magnification"; from: 0; to: 100; suffix: "%" }
       SettingSlider {

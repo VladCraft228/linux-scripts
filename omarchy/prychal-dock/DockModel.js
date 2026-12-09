@@ -29,6 +29,7 @@ function settings(value, initialPins) {
   return {
     pins,
     iconSize: integer(input.iconSize, 44, 32, 64),
+    edgePadding: integer(input.edgePadding, 8, 0, 24),
     spacing: integer(input.spacing, 9, 0, 26),
     position: ["bottom", "top", "left", "right"].includes(input.position) ? input.position : "bottom",
     bottomOffset: integer(input.bottomOffset, 8, 0, 40),
@@ -574,6 +575,7 @@ if (typeof module !== "undefined") {
     busctlMessage,
     clientMap,
     clearNotificationApp,
+    edgeRect,
     isUrgent,
     keyedWindows,
     matchingApps,
@@ -583,6 +585,7 @@ if (typeof module !== "undefined") {
     notificationCounts,
     parseNotificationEvent,
     restoreAllCommand,
+    reservedDockThickness,
     settings,
     switcherEntries,
     switcherStep,
