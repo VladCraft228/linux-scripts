@@ -764,6 +764,10 @@ PanelWindow {
             const items = [];
             if (app.entry) {
               items.push({ label: "Launch new window", action: () => panel.dock.launchEntry(app.entry) });
+              for (const desktopAction of app.entry.actions || []) {
+                if (desktopAction.name)
+                  items.push({ label: desktopAction.name, action: () => desktopAction.execute() });
+              }
               items.push({ label: app.pinned ? "Unpin" : "Pin to dock", action: () => panel.dock.togglePin(app) });
             }
             if (app.windows.length)
