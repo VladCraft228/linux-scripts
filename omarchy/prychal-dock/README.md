@@ -77,6 +77,15 @@ omarchy plugin disable omarchy.dock
   status in a desktop notification. Launcher stderr also goes to the shell log.
   UWSM launches installed desktop entries directly. Entries using D-Bus
   activation go through GTK. The launcher helper uses Python 3.
+- A red pill at the icon's top-left shows an app's Unity LauncherEntry count,
+  capped at `99+`. When an app publishes no count, the dock counts its active
+  desktop notifications instead, matching the desktop-entry hint first and
+  then the app name. Closing a notification or focusing one of the app's
+  windows clears that fallback count. A published LauncherEntry count takes
+  precedence; its urgent state appears as an amber dot when no count is shown.
+  **Unread badges**, **Attention dots**, and **Count notifications for other
+  apps** can be changed under **Behavior**. The notification fallback observes
+  D-Bus traffic without replacing Omarchy's notification service.
 - Hover over a running app for window cards. Each card activates or closes one
   window. Previews capture a frame through the compositor when available and
   use the app icon otherwise. To update visible cards continuously while
@@ -93,11 +102,12 @@ omarchy plugin disable omarchy.dock
   over a running app while dragging an ordinary local file to bring its window
   forward.
 - Right-click the dock background or select **Dock settings…** from an icon
-  menu. **Panel** controls the screen edge, offset, colors, transparency, border
-  and corners. **Icons** controls size, spacing, magnification and app pinning.
+  menu. **Panel** controls the screen edge, offset, icon padding, colors,
+  transparency, border and corners. Icon padding defaults to 8 px and can be
+  set from 0 to 24 px. **Icons** controls size, spacing, magnification and app pinning.
   **Neighbor magnification** sets the share of the hovered icon's zoom applied
-  to its closest neighbors.
-  **Behavior** controls previews, auto-hide timing and reset. **Indicators**
+  to its closest neighbors. **Behavior** controls previews, auto-hide timing,
+  the switcher layout, unread badges, attention dots and reset. **Indicators**
   controls the shape and the active and running app colors.
 - Enter a color as `#RRGGBB` or select **Theme** to use the shell color. Slider
   changes preview while dragging and save on release. **Reset settings…** keeps
@@ -148,8 +158,12 @@ end
 The switcher lists recently focused windows first and also shows minimized
 windows. A fullscreen window minimized through Prychal returns to the
 fullscreen state it had before minimization. Click a switcher card to commit
-that selection immediately. The dock's `info` IPC method returns JSON with the
-release and component interface versions.
+that selection immediately. Under **Behavior**, **Switcher layout** selects
+the default horizontal carousel or a grid. The grid uses up to 90% of the
+screen width, shows at most three rows before scrolling, and supports Left/Right
+to move one card and Up/Down to move one row. Alt-release commits, Escape
+cancels, and Delete closes the selected window in either layout. The dock's
+`info` IPC method returns JSON with the release and component interface versions.
 
 ## Remove
 
