@@ -559,7 +559,10 @@ Item {
     function apps(): void { root.toggleApps(); }
     function restoreAll(): void { root.restoreAll(); }
     function reveal(): void {
-      for (const panel of dockPanels.instances)
+      const monitor = Hyprland.focusedMonitor;
+      const panel = dockPanels.instances.find(item => item.monitor === monitor)
+        || dockPanels.instances[0];
+      if (panel)
         panel.reveal();
     }
     function nativeApps(): void {
