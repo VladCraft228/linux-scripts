@@ -403,6 +403,7 @@ PanelWindow {
               : modelData.windows.some(window => window.activated)
             readonly property bool allParked: Model.allWindowsParked(modelData.windows,
               window => panel.dock.isParked(window))
+            readonly property var unreadBadge: panel.dock.notificationBadge(modelData)
             z: dragged ? 10 : distance < 3 ? 3 - distance : 0
             width: panel.vertical ? strip.width : panel.slotSize
             height: panel.vertical ? panel.slotSize : strip.height
@@ -485,6 +486,41 @@ PanelWindow {
 
                 Rectangle {
                   anchors { top: parent.top; left: parent.left }
+                  visible: panel.dock.preferences.unreadBadges && slot.unreadBadge.count > 0
+                  width: Math.max(19, unreadCount.implicitWidth + 8)
+                  height: 16
+                  radius: height / 2
+                  color: "#D93644"
+                  border.width: 1
+                  border.color: Commons.Color.background
+
+                  Text {
+                    id: unreadCount
+                    anchors.centerIn: parent
+                    text: slot.unreadBadge.count > 99 ? "99+" : String(slot.unreadBadge.count)
+                    textFormat: Text.PlainText
+                    color: "#FFFFFF"
+                    font.family: Commons.Style.font.family
+                    font.pixelSize: 10
+                    font.bold: true
+                  }
+                }
+
+                Rectangle {
+                  anchors { top: parent.top; left: parent.left }
+                  visible: panel.dock.preferences.attentionDots
+                    && slot.unreadBadge.urgent
+                    && (!panel.dock.preferences.unreadBadges || slot.unreadBadge.count <= 0)
+                  width: 8
+                  height: 8
+                  radius: width / 2
+                  color: "#F5A623"
+                  border.width: 1
+                  border.color: Commons.Color.background
+                }
+
+                Rectangle {
+                  anchors { bottom: parent.bottom; left: parent.left }
                   visible: panel.dock.appUrgent(slot.modelData)
                   width: 8
                   height: 8

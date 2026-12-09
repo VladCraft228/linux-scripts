@@ -25,6 +25,11 @@ Item {
   property var recentWindows: []
   property var previewFrames: new Map()
   property var urgentAddresses: new Set()
+  property var launcherEntries: new Map()
+  property var notificationCalls: new Map()
+  property var notificationEntries: new Map()
+  readonly property var notificationCounts: Model.notificationCounts(notificationEntries)
+  property int monitorBackoffMs: 1000
   readonly property var groupedApps: {
     // Reading both models keeps pins and running apps in sync when apps are installed.
     const installed = DesktopEntries.applications.values;
@@ -109,10 +114,112 @@ Item {
     return frame ? frame.source : "";
   }
 
+  function notificationBadge(app) {
+    const appId = app?.entry?.id || app?.key || "";
+    const launcher = Model.launcherBadge(launcherEntries, appId);
+    let fallbackCount = 0;
+    for (const [id, count] of notificationCounts) {
+      if (id.trim().toLowerCase() === String(appId).trim().toLowerCase()) {
+        fallbackCount = count;
+        break;
+      }
+    }
+    return {
+      count: launcher.hasCount ? launcher.count
+        : (preferences.countOtherApps ? fallbackCount : 0),
+      urgent: launcher.urgent
+    };
+  }
+
+  function handleMonitorLine(line) {
+    const launcher = Model.updateLauncherEntries(launcherEntries, line);
+    if (launcher !== launcherEntries)
+      launcherEntries = launcher;
+
+    const event = Model.parseNotificationEvent(line);
+    if (!event)
+      return;
+    if (event.type === "notify") {
+      const calls = new Map(notificationCalls);
+      calls.set(event.token, {
+        appId: Model.notificationAppId(event.desktopEntry, event.appName, DesktopEntries.applications.values),
+        replacesId: event.replacesId
+      });
+      while (calls.size > 512)
+        calls.delete(calls.keys().next().value);
+      notificationCalls = calls;
+      return;
+    }
+    if (event.type === "notify-reply") {
+      const calls = new Map(notificationCalls);
+      const call = calls.get(event.token);
+      calls.delete(event.token);
+      notificationCalls = calls;
+      if (!call)
+        return;
+      const notifications = new Map(notificationEntries);
+      const notificationId = String(event.notificationId);
+      if (call.replacesId && String(call.replacesId) !== notificationId)
+        notifications.delete(String(call.replacesId));
+      if (call.appId)
+        notifications.set(notificationId, call.appId);
+      else
+        notifications.delete(notificationId);
+      while (notifications.size > 256)
+        notifications.delete(notifications.keys().next().value);
+      notificationEntries = notifications;
+      return;
+    }
+    if (event.type === "closed") {
+      const notifications = new Map(notificationEntries);
+      if (notifications.delete(String(event.notificationId)))
+        notificationEntries = notifications;
+    }
+  }
+
+  function clearNotificationFallback(appId) {
+    const notifications = Model.clearNotificationApp(notificationEntries, appId);
+    if (notifications !== notificationEntries)
+      notificationEntries = notifications;
+  }
+
+  function clearFocusedNotificationFallback() {
+    const focused = Hyprland.activeToplevel?.wayland;
+    const app = groupedApps.find(candidate => candidate.windows.includes(focused));
+    if (app?.entry)
+      clearNotificationFallback(app.entry.id);
+  }
+
   Component {
     id: previewImage
     Image { visible: false }
   }
+
+  Process {
+    id: notificationMonitor
+    command: ["busctl", "--user", "monitor", "--json=short",
+      "--match", "type='signal',interface='com.canonical.Unity.LauncherEntry',member='Update'",
+      "--match", "type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged'",
+      "--match", "type='method_call',interface='org.freedesktop.Notifications',member='Notify'",
+      "--match", "type='method_return',sender='org.freedesktop.Notifications'",
+      "--match", "type='signal',interface='org.freedesktop.Notifications',member='NotificationClosed'"]
+    stdout: SplitParser { onRead: line => root.handleMonitorLine(line) }
+    onExited: (exitCode, exitStatus) => {
+      monitorRestart.interval = root.monitorBackoffMs;
+      root.monitorBackoffMs = Math.min(30000, root.monitorBackoffMs * 2);
+      monitorRestart.restart();
+      console.warn("Prychal Dock: D-Bus badge monitor exited", exitCode, exitStatus);
+    }
+  }
+
+  Timer {
+    id: monitorRestart
+    repeat: false
+    onTriggered: notificationMonitor.running = true
+  }
+
+  Component.onCompleted: notificationMonitor.running = true
+  Component.onDestruction: monitorRestart.stop()
 
   function initialPins() {
     return [
@@ -633,7 +740,10 @@ Item {
 
   Connections {
     target: Hyprland
-    function onActiveToplevelChanged() { root.rememberFocus(); }
+    function onActiveToplevelChanged() {
+      root.rememberFocus();
+      root.clearFocusedNotificationFallback();
+    }
     function onRawEvent(event) {
       if (event.name === "urgent")
         root.urgentAddresses = Model.updateUrgentAddresses(root.urgentAddresses, event.data, true);

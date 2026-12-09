@@ -52,7 +52,10 @@ function settings(value, initialPins) {
     autoHideMode: input.autoHideMode === "workspace" ? "workspace" : "overlap",
     previews: input.previews !== false,
     livePreviews: input.livePreviews === true,
-    switcherLayout: ["carousel", "grid"].includes(input.switcherLayout) ? input.switcherLayout : "carousel"
+    switcherLayout: ["carousel", "grid"].includes(input.switcherLayout) ? input.switcherLayout : "carousel",
+    unreadBadges: input.unreadBadges !== false,
+    attentionDots: input.attentionDots !== false,
+    countOtherApps: input.countOtherApps !== false
   };
 }
 
@@ -181,6 +184,166 @@ function switcherStep(index, count, direction, columns, vertical) {
     return direction > 0 ? 0 : count - 1;
   const distance = vertical ? Math.max(1, columns) : 1;
   return (index + direction * distance % count + count) % count;
+}
+
+function busctlMessage(line) {
+  try {
+    const message = typeof line === "string" ? JSON.parse(line) : line;
+    return message && typeof message === "object" && Array.isArray(message.body) ? message : null;
+  } catch {
+    return null;
+  }
+}
+
+function busctlValue(value) {
+  let current = value;
+  while (current && typeof current === "object" && !Array.isArray(current)) {
+    if (Object.prototype.hasOwnProperty.call(current, "data"))
+      current = current.data;
+    else if (Object.prototype.hasOwnProperty.call(current, "value"))
+      current = current.value;
+    else
+      break;
+  }
+  return current;
+}
+
+function updateLauncherEntries(records, line, maxRecords = 256) {
+  const message = busctlMessage(line);
+  if (!message)
+    return records;
+  const next = new Map(records);
+  const body = message.body.map(busctlValue);
+
+  if (message.interface === "org.freedesktop.DBus" && message.member === "NameOwnerChanged"
+      && body.length >= 3 && body[2] === "") {
+    const owner = body[1];
+    for (const [key, record] of next) {
+      if (record.sender === owner)
+        next.delete(key);
+    }
+    return next.size === records.size ? records : next;
+  }
+
+  if (message.type !== "signal" || message.interface !== "com.canonical.Unity.LauncherEntry"
+      || message.member !== "Update" || body.length < 2)
+    return records;
+
+  const uri = body[0];
+  if (typeof uri !== "string" || !uri.startsWith("application://"))
+    return records;
+  const appId = normalizeId(uri.slice("application://".length));
+  const sender = typeof message.sender === "string" ? message.sender : "";
+  const updates = body[1];
+  if (!appId || !sender || !updates || typeof updates !== "object" || Array.isArray(updates))
+    return records;
+
+  const key = `${sender}\u0000${appId}`;
+  const previous = next.get(key) || {sender, appId};
+  const record = {...previous};
+  for (const [field, property] of [["count", "count"], ["count-visible", "countVisible"], ["urgent", "urgent"]]) {
+    if (!Object.prototype.hasOwnProperty.call(updates, field))
+      continue;
+    const value = busctlValue(updates[field]);
+    if (field === "count" && Number.isInteger(value))
+      record[property] = Math.max(0, Math.min(1_000_000, value));
+    else if (field !== "count" && typeof value === "boolean")
+      record[property] = value;
+  }
+  next.delete(key);
+  next.set(key, record);
+  while (next.size > Math.max(1, maxRecords))
+    next.delete(next.keys().next().value);
+  return next;
+}
+
+function launcherBadge(records, appId) {
+  const id = typeof appId === "string" ? appId.trim().toLowerCase() : "";
+  let hasCount = false;
+  let count = 0;
+  let urgent = false;
+  for (const record of records.values()) {
+    if (record.appId !== id)
+      continue;
+    if (Number.isInteger(record.count)) {
+      hasCount = true;
+      if (record.countVisible === true)
+        count = Math.min(1_000_000, count + record.count);
+    }
+    urgent ||= record.urgent === true;
+  }
+  return {hasCount, count, urgent};
+}
+
+function parseNotificationEvent(line) {
+  const message = busctlMessage(line);
+  if (!message)
+    return null;
+  const body = message.body.map(busctlValue);
+
+  if (message.type === "method_call" && message.interface === "org.freedesktop.Notifications"
+      && message.member === "Notify" && body.length >= 7) {
+    const hints = busctlValue(body[6]);
+    const desktopEntry = hints && typeof hints === "object" && !Array.isArray(hints)
+      ? busctlValue(hints["desktop-entry"]) : "";
+    return {
+      type: "notify",
+      token: `${message.sender || ""}:${message.cookie || ""}`,
+      sender: message.sender || "",
+      cookie: message.cookie,
+      replacesId: Number.isInteger(body[1]) ? body[1] : 0,
+      appName: typeof body[0] === "string" ? body[0] : "",
+      desktopEntry: typeof desktopEntry === "string" ? desktopEntry : ""
+    };
+  }
+
+  if (message.type === "method_return" && Number.isInteger(message.reply_cookie)
+      && body.length > 0 && Number.isInteger(body[0])) {
+    return {
+      type: "notify-reply",
+      token: `${message.destination || ""}:${message.reply_cookie}`,
+      notificationId: body[0]
+    };
+  }
+
+  if (message.type === "signal" && message.interface === "org.freedesktop.Notifications"
+      && message.member === "NotificationClosed" && Number.isInteger(body[0])) {
+    return {type: "closed", notificationId: body[0]};
+  }
+
+  return null;
+}
+
+function notificationAppId(desktopEntry, appName, entries) {
+  const desktopId = normalizeId(desktopEntry);
+  if (desktopId) {
+    const match = entries.find(entry => typeof entry.id === "string"
+      && entry.id.trim().toLowerCase() === desktopId);
+    if (match)
+      return match.id;
+  }
+  const name = typeof appName === "string" ? appName.trim().toLowerCase() : "";
+  if (!name)
+    return "";
+  return entries.find(entry => typeof entry.name === "string"
+    && entry.name.trim().toLowerCase() === name)?.id || "";
+}
+
+function notificationCounts(notifications) {
+  const counts = new Map();
+  for (const appId of notifications.values())
+    counts.set(appId, (counts.get(appId) || 0) + 1);
+  return counts;
+}
+
+function clearNotificationApp(notifications, appId) {
+  const id = typeof appId === "string" ? appId.trim().toLowerCase() : "";
+  const next = new Map(notifications);
+  for (const [notificationId, entryId] of next) {
+    if (typeof entryId === "string" && entryId.trim().toLowerCase() === id)
+      next.delete(notificationId);
+  }
+  return next.size === notifications.size ? notifications : next;
 }
 
 function keyedWindows(windows) {
@@ -408,16 +571,23 @@ function dockObstructed(clients, dock) {
 if (typeof module !== "undefined") {
   module.exports = {
     allWindowsParked,
+    busctlMessage,
     clientMap,
+    clearNotificationApp,
     isUrgent,
     keyedWindows,
     matchingApps,
     nextWindow,
+    launcherBadge,
+    notificationAppId,
+    notificationCounts,
+    parseNotificationEvent,
     restoreAllCommand,
     settings,
     switcherEntries,
     switcherStep,
     timings,
-    updateUrgentAddresses
+    updateUrgentAddresses,
+    updateLauncherEntries
   };
 }

@@ -48,6 +48,9 @@ test("switcher layout setting defaults old settings to carousel", () => {
   assert.equal(Model.settings({}, []).switcherLayout, "carousel");
   assert.equal(Model.settings({switcherLayout: "grid"}, []).switcherLayout, "grid");
   assert.equal(Model.settings({switcherLayout: "unknown"}, []).switcherLayout, "carousel");
+  assert.equal(Model.settings({}, []).unreadBadges, true);
+  assert.equal(Model.settings({}, []).attentionDots, true);
+  assert.equal(Model.settings({}, []).countOtherApps, true);
 });
 
 test("grid switcher navigation moves by column and wraps", () => {
@@ -57,6 +60,104 @@ test("grid switcher navigation moves by column and wraps", () => {
   assert.equal(Model.switcherStep(5, 8, 1, 3, true), 0);
   assert.equal(Model.switcherStep(0, 8, -1, 3, true), 5);
   assert.equal(Model.switcherStep(0, 0, 1, 3, true), -1);
+});
+
+test("LauncherEntry JSON updates retain partial values and normalize Telegram IDs", () => {
+  const first = JSON.stringify({
+    type: "signal",
+    sender: ":1.42",
+    interface: "com.canonical.Unity.LauncherEntry",
+    member: "Update",
+    body: ["application://org.telegram.desktop.desktop", {
+      count: 7,
+      "count-visible": true,
+      urgent: false
+    }]
+  });
+  let records = Model.updateLauncherEntries(new Map(), first);
+  assert.deepEqual(Model.launcherBadge(records, "org.telegram.desktop"), {
+    hasCount: true, count: 7, urgent: false
+  });
+
+  records = Model.updateLauncherEntries(records, JSON.stringify({
+    type: "signal",
+    sender: ":1.42",
+    interface: "com.canonical.Unity.LauncherEntry",
+    member: "Update",
+    body: ["application://org.telegram.desktop.desktop", {urgent: true}]
+  }));
+  assert.deepEqual(Model.launcherBadge(records, "org.telegram.desktop"), {
+    hasCount: true, count: 7, urgent: true
+  });
+});
+
+test("LauncherEntry records are removed when their D-Bus sender disappears", () => {
+  let records = Model.updateLauncherEntries(new Map(), JSON.stringify({
+    type: "signal",
+    sender: ":1.42",
+    interface: "com.canonical.Unity.LauncherEntry",
+    member: "Update",
+    body: ["application://org.example.App", {count: 2, "count-visible": true}]
+  }));
+  records = Model.updateLauncherEntries(records, JSON.stringify({
+    type: "signal",
+    sender: "org.freedesktop.DBus",
+    interface: "org.freedesktop.DBus",
+    member: "NameOwnerChanged",
+    body: ["org.example.Service", ":1.42", ""]
+  }));
+  assert.equal(records.size, 0);
+});
+
+test("notification monitor parses Notify, reply, and close events without owning the service", () => {
+  const request = Model.parseNotificationEvent(JSON.stringify({
+    type: "method_call",
+    sender: ":1.8",
+    cookie: 55,
+    interface: "org.freedesktop.Notifications",
+    member: "Notify",
+    body: ["Browser", 0, "", "New message", "", [], {
+      "desktop-entry": {type: "s", data: "org.telegram.desktop.desktop"}
+    }, 5000]
+  }));
+  assert.deepEqual(request, {
+    type: "notify",
+    token: ":1.8:55",
+    sender: ":1.8",
+    cookie: 55,
+    replacesId: 0,
+    appName: "Browser",
+    desktopEntry: "org.telegram.desktop.desktop"
+  });
+  assert.equal(Model.notificationAppId(request.desktopEntry, request.appName, [
+    {id: "org.telegram.desktop", name: "Telegram"},
+    {id: "org.example.browser", name: "Browser"}
+  ]), "org.telegram.desktop");
+  assert.deepEqual(Model.parseNotificationEvent(JSON.stringify({
+    type: "method_return", destination: ":1.8", reply_cookie: 55, body: [81]
+  })), {type: "notify-reply", token: ":1.8:55", notificationId: 81});
+  assert.deepEqual(Model.parseNotificationEvent(JSON.stringify({
+    type: "signal",
+    interface: "org.freedesktop.Notifications",
+    member: "NotificationClosed",
+    body: [81, 2]
+  })), {type: "closed", notificationId: 81});
+});
+
+test("notification counts can be cleared by app and desktop-entry hints take precedence", () => {
+  const entries = [
+    {id: "org.telegram.desktop", name: "Browser"},
+    {id: "org.example.browser", name: "Browser"}
+  ];
+  assert.equal(Model.notificationAppId("org.telegram.desktop.desktop", "Browser", entries),
+    "org.telegram.desktop");
+  const notifications = new Map([["1", "org.telegram.desktop"], ["2", "org.telegram.desktop"], ["3", "org.example.browser"]]);
+  assert.deepEqual([...Model.notificationCounts(notifications)], [
+    ["org.telegram.desktop", 2], ["org.example.browser", 1]
+  ]);
+  assert.deepEqual([...Model.clearNotificationApp(notifications, "org.telegram.desktop")], [
+    ["3", "org.example.browser"]
+  ]);
 });
 
 test("app picker searches generic name, keywords, and comment", () => {

@@ -638,6 +638,22 @@ Column {
         selected: settings.dock.preferences.switcherLayout
         onChosen: value => settings.dock.save({switcherLayout: value})
       }
+      SettingsSwitch {
+        label: "Unread badges"
+        checked: settings.dock.preferences.unreadBadges
+        onToggled: settings.dock.save({unreadBadges: checked})
+      }
+      SettingsSwitch {
+        label: "Attention dots"
+        checked: settings.dock.preferences.attentionDots
+        onToggled: settings.dock.save({attentionDots: checked})
+      }
+      SettingsSwitch {
+        label: "Count notifications for other apps"
+        enabled: settings.dock.preferences.unreadBadges
+        checked: settings.dock.preferences.countOtherApps
+        onToggled: settings.dock.save({countOtherApps: checked})
+      }
       SettingSlider {
         label: "Hide delay"
         key: "hideDelay"
