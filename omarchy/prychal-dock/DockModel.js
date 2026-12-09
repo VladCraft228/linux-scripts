@@ -197,7 +197,7 @@ function busctlMessage(line) {
   try {
     const message = typeof line === "string" ? JSON.parse(line) : line;
     return message && typeof message === "object" && Array.isArray(message.body) ? message : null;
-  } catch {
+  } catch (error) {
     return null;
   }
 }
@@ -247,7 +247,9 @@ function updateLauncherEntries(records, line, maxRecords = 256) {
 
   const key = `${sender}\u0000${appId}`;
   const previous = next.get(key) || {sender, appId};
-  const record = {...previous};
+  const record = {};
+  for (const [field, value] of Object.entries(previous))
+    record[field] = value;
   for (const [field, property] of [["count", "count"], ["count-visible", "countVisible"], ["urgent", "urgent"]]) {
     if (!Object.prototype.hasOwnProperty.call(updates, field))
       continue;
@@ -277,7 +279,8 @@ function launcherBadge(records, appId) {
       if (record.countVisible === true)
         count = Math.min(1_000_000, count + record.count);
     }
-    urgent ||= record.urgent === true;
+    if (record.urgent === true)
+      urgent = true;
   }
   return {hasCount, count, urgent};
 }
@@ -525,7 +528,9 @@ function moveApp(order, source, target) {
 function insertKeys(order, keys, before) {
   const result = order.filter(key => !keys.includes(key));
   const index = result.indexOf(before);
-  result.splice(index === -1 ? result.length : index, 0, ...keys);
+  const insertion = index === -1 ? result.length : index;
+  for (let offset = 0; offset < keys.length; offset++)
+    result.splice(insertion + offset, 0, keys[offset]);
   return result;
 }
 
