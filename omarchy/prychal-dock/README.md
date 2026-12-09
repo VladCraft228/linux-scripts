@@ -66,6 +66,11 @@ omarchy plugin disable omarchy.dock
 - Left-click an icon to launch its app or bring a window forward. Clicking an
   active window parks it in Omarchy's `special:minimized` workspace. Click it
   again to restore it onto the workspace where you clicked the dock.
+- Middle-click an app icon to launch another instance. Use the mouse wheel over
+  an icon to cycle that app's windows. A small urgent dot marks apps asking for
+  attention; apps whose windows are all parked use a hollow, dimmed indicator.
+- Restore every parked window to the active workspace with
+  `omarchy-shell vladcraft228.prychal-dock restoreAll`.
 - Hover over an app to see its name. A numbered badge appears when it has two
   or more windows. An icon bounces while its app starts, until a new window
   appears or five seconds elapse. The dock shows the launcher's error or exit
@@ -78,8 +83,9 @@ omarchy plugin disable omarchy.dock
   the preview is open, enable **Live window previews** under **Behavior**.
   Up to 12 recent thumbnails stay in memory for windows the compositor can no
   longer capture. No screenshots are saved to disk.
-- Right-click an icon to pin, unpin, launch another window, or close its
-  windows. Drag icons to reorder them. Pinned order is saved; running app order
+- Right-click an icon to pin, unpin, launch another window, run its desktop
+  actions (such as opening a private browser window), or close its windows.
+  Drag icons to reorder them. Pinned order is saved; running app order
   lasts until the app closes or the shell restarts. Drop outside the dock to
   cancel. Drop local `.desktop` files to pin them at the marked position.
   Importing standalone launchers requires `desktop-file-utils`; re-importing an
@@ -101,19 +107,25 @@ omarchy plugin disable omarchy.dock
   windows leave space beside the dock. Its screen edge reveals it temporarily.
   The dock starts sliding as soon as it detects an obstruction. The configured
   hide delay applies when you leave a dock revealed at its screen edge.
-  Fullscreen hides the dock until the pointer reaches its screen edge.
+  Fullscreen hides the dock until the pointer reaches its screen edge. An
+  auto-hidden dock can also be shown temporarily with
+  `omarchy-shell vladcraft228.prychal-dock reveal`.
+
+The app picker searches application names, generic names, desktop IDs,
+keywords, and descriptions, with prefix matches shown first. Settings-file
+edits made outside the dock reload automatically. Invalid JSON triggers a
+desktop notification and leaves the existing file untouched.
 
 Preferences and pins are stored in `~/.config/omarchy/prychal-dock.json`.
 
 ## Tests
 
-The tests use Node.js and Python's standard library; the launcher import test
-also requires `desktop-file-utils`.
+The model tests use Node.js, and launcher selection is tested with Python's
+standard library.
 
 ```sh
 node --test tests/model.test.cjs &&
-python3 -B -m unittest discover -s tests -p 'test_*.py' &&
-bash tests/import-launchers.sh
+python3 -B -m unittest discover -s tests -p 'test_*.py'
 ```
 
 ## Alt+Tab window switcher
@@ -135,7 +147,9 @@ end
 
 The switcher lists recently focused windows first and also shows minimized
 windows. A fullscreen window minimized through Prychal returns to the
-fullscreen state it had before minimization.
+fullscreen state it had before minimization. Click a switcher card to commit
+that selection immediately. The dock's `info` IPC method returns JSON with the
+release and component interface versions.
 
 ## Remove
 
