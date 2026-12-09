@@ -30,6 +30,7 @@ function settings(value, initialPins) {
     pins,
     iconSize: integer(input.iconSize, 44, 32, 64),
     edgePadding: integer(input.edgePadding, 8, 0, 24),
+    borderPadding: integer(input.borderPadding, 0, 0, 24),
     spacing: integer(input.spacing, 9, 0, 26),
     position: ["bottom", "top", "left", "right"].includes(input.position) ? input.position : "bottom",
     bottomOffset: integer(input.bottomOffset, 8, 0, 40),

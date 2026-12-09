@@ -19,7 +19,7 @@ PanelWindow {
     return special && special.id !== 0 ? [workspace.id, special.id] : [workspace.id];
   }
   readonly property int iconSize: dock.preferences.iconSize
-  readonly property int iconInset: dock.preferences.edgePadding
+  readonly property int iconInset: dock.preferences.edgePadding + dock.preferences.borderPadding
   readonly property int launchLift: 9
   readonly property int slotSize: iconSize + dock.preferences.spacing
   readonly property string side: dock.preferences.position

@@ -561,6 +561,14 @@ Column {
       }
       SettingSlider { label: "Border width"; key: "borderWidth"; from: 1; to: 8; enabled: settings.dock.preferences.borderEnabled }
       SettingSlider {
+        label: "Border padding"
+        key: "borderPadding"
+        from: 0
+        to: 24
+        step: 1
+        suffix: " px"
+      }
+      SettingSlider {
         label: "Border opacity"
         key: "borderOpacity"
         from: 0

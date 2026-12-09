@@ -55,9 +55,12 @@ test("switcher layout setting defaults old settings to carousel", () => {
 
 test("edge padding defaults to 8 and clamps to the supported range", () => {
   assert.equal(Model.settings({}, []).edgePadding, 8);
+  assert.equal(Model.settings({}, []).borderPadding, 0);
   assert.equal(Model.settings({edgePadding: -2}, []).edgePadding, 0);
   assert.equal(Model.settings({edgePadding: 30}, []).edgePadding, 24);
   assert.equal(Model.settings({edgePadding: 8.5}, []).edgePadding, 8);
+  assert.equal(Model.settings({borderPadding: -2}, []).borderPadding, 0);
+  assert.equal(Model.settings({borderPadding: 30}, []).borderPadding, 24);
 });
 
 test("edge padding contributes equally to reserved thickness at every dock edge", () => {
