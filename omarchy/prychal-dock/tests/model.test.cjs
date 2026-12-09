@@ -44,6 +44,26 @@ test("window cycling wraps and chooses an endpoint when current window is elsewh
   assert.equal(Model.nextWindow([], null, 1), null);
 });
 
+test("app picker searches generic name, keywords, and comment", () => {
+  const apps = [
+    {id: "org.firefox", name: "Browser", genericName: "Web Browser"},
+    {id: "org.editor", name: "Notes", keywords: ["firefox", "writing"]},
+    {id: "org.mail", name: "Mail", comment: "Firefox account support"},
+    {id: "org.hidden", name: "Firefox Hidden", noDisplay: true}
+  ];
+
+  assert.deepEqual(Model.matchingApps(apps, [], "web").map(app => app.id), ["org.firefox"]);
+  assert.deepEqual(Model.matchingApps(apps, [], "writing").map(app => app.id), ["org.editor"]);
+  assert.deepEqual(Model.matchingApps(apps, [], "account").map(app => app.id), ["org.mail"]);
+});
+
+test("app picker ranks field-prefix matches before substring matches", () => {
+  const substring = {id: "org.first", name: "My Browser"};
+  const prefix = {id: "org.second", name: "Browser"};
+
+  assert.deepEqual(Model.matchingApps([substring, prefix], [], "brow"), [prefix, substring]);
+});
+
 test("urgent addresses normalize prefixes and clear without mutating prior state", () => {
   const initial = new Set();
   const urgent = Model.updateUrgentAddresses(initial, "0xA1B2", true);

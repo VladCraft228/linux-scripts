@@ -278,9 +278,22 @@ function launchCommand(entry, helper) {
 
 function matchingApps(apps, pins, query) {
   const search = String(query || "").trim().toLowerCase();
+  const fields = app => {
+    const keywords = app.keywords && typeof app.keywords.join === "function"
+      ? app.keywords.join(" ") : app.keywords;
+    return [
+    app.name,
+    app.id,
+    app.genericName,
+    keywords,
+    app.comment
+    ].map(value => String(value || "").toLowerCase());
+  };
+  const rank = app => fields(app).some(value => value.startsWith(search)) ? 0 : 1;
+
   return apps.filter(app => app && !app.noDisplay && !pins.includes(app.id)
-    && (String(app.name).toLowerCase().includes(search) || String(app.id).toLowerCase().includes(search)))
-    .sort((a, b) => String(a.name).localeCompare(String(b.name)));
+    && (search === "" || fields(app).some(value => value.includes(search))))
+    .sort((a, b) => rank(a) - rank(b) || String(a.name).localeCompare(String(b.name)));
 }
 
 function groupApps(pins, windows, byId, byAppId) {
@@ -382,6 +395,7 @@ if (typeof module !== "undefined") {
     clientMap,
     isUrgent,
     keyedWindows,
+    matchingApps,
     nextWindow,
     restoreAllCommand,
     switcherEntries,
