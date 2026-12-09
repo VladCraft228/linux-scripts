@@ -12,6 +12,49 @@ function normalizeId(value) {
   return typeof value === "string" ? value.trim().toLowerCase().replace(/\.desktop$/, "") : "";
 }
 
+function normalizeLauncherAppId(value) {
+  if (typeof value !== "string")
+    return "";
+  let id = value.trim();
+  if (id.startsWith("application://"))
+    id = id.slice("application://".length);
+  if (id.endsWith(".desktop"))
+    id = id.slice(0, -".desktop".length);
+  return id.toLowerCase();
+}
+
+function launcherMatchIds(app) {
+  if (!app || typeof app !== "object")
+    return [];
+  const entry = app.entry || {};
+  const candidates = [
+    app.key,
+    entry.id,
+    entry.startupWMClass,
+    entry.startupWmClass
+  ];
+  for (const window of app.windows || []) {
+    candidates.push(window.appId, window.class, window.lastIpcObject?.class);
+  }
+  const ids = [];
+  for (const candidate of candidates) {
+    if (typeof candidate !== "string")
+      continue;
+    const raw = candidate.trim().toLowerCase();
+    const normalized = normalizeLauncherAppId(candidate);
+    if (raw)
+      ids.push(raw);
+    if (normalized)
+      ids.push(normalized);
+  }
+  return Array.from(new Set(ids));
+}
+
+function appMatchesLauncherId(appId, app) {
+  const id = normalizeLauncherAppId(appId);
+  return !!id && launcherMatchIds(app).includes(id);
+}
+
 function integer(value, fallback, min, max) {
   return Number.isInteger(value) ? Math.max(min, Math.min(max, value)) : fallback;
 }
@@ -197,7 +240,9 @@ function switcherStep(index, count, direction, columns, vertical) {
 function busctlMessage(line) {
   try {
     const message = typeof line === "string" ? JSON.parse(line) : line;
-    return message && typeof message === "object" && Array.isArray(message.body) ? message : null;
+    return message && typeof message === "object"
+      && (Array.isArray(message.body) || ["launcher", "gone", "notify", "notify-result", "notify-closed"].includes(message.type))
+      ? message : null;
   } catch (error) {
     return null;
   }
@@ -221,6 +266,40 @@ function updateLauncherEntries(records, line, maxRecords = 256) {
   if (!message)
     return records;
   const next = new Map(records);
+
+  if (message.type === "gone" && typeof message.sender === "string") {
+    for (const [key, record] of next) {
+      if (record.sender === message.sender)
+        next.delete(key);
+    }
+    return next.size === records.size ? records : next;
+  }
+
+  if (message.type === "launcher") {
+    const appId = normalizeLauncherAppId(message.appId);
+    const sender = typeof message.sender === "string" ? message.sender : "";
+    if (!appId || !sender)
+      return records;
+    const key = `${sender}\u0000${appId}`;
+    const previous = next.get(key) || {sender, appId};
+    const record = {};
+    for (const [field, value] of Object.entries(previous))
+      record[field] = value;
+    if (Number.isInteger(message.count))
+      record.count = Math.max(0, Math.min(1_000_000, message.count));
+    if (typeof message.countVisible === "boolean")
+      record.countVisible = message.countVisible;
+    if (typeof message.urgent === "boolean")
+      record.urgent = message.urgent;
+    next.delete(key);
+    next.set(key, record);
+    while (next.size > Math.max(1, maxRecords))
+      next.delete(next.keys().next().value);
+    return next;
+  }
+
+  if (!Array.isArray(message.body))
+    return records;
   const body = message.body.map(busctlValue);
 
   if (message.interface === "org.freedesktop.DBus" && message.member === "NameOwnerChanged"
@@ -268,12 +347,12 @@ function updateLauncherEntries(records, line, maxRecords = 256) {
 }
 
 function launcherBadge(records, appId) {
-  const id = typeof appId === "string" ? appId.trim().toLowerCase() : "";
+  const ids = new Set((Array.isArray(appId) ? appId : [appId]).map(normalizeLauncherAppId).filter(Boolean));
   let hasCount = false;
   let count = 0;
   let urgent = false;
   for (const record of records.values()) {
-    if (record.appId !== id)
+    if (!ids.has(normalizeLauncherAppId(record.appId)))
       continue;
     if (Number.isInteger(record.count)) {
       hasCount = true;
@@ -289,6 +368,24 @@ function launcherBadge(records, appId) {
 function parseNotificationEvent(line) {
   const message = busctlMessage(line);
   if (!message)
+    return null;
+  if (message.type === "notify") {
+    return {
+      type: "notify",
+      token: String(message.serial || ""),
+      serial: message.serial,
+      replacesId: Number.isInteger(message.replacesId) ? message.replacesId : 0,
+      appName: typeof message.appName === "string" ? message.appName : "",
+      desktopEntry: typeof message.desktopEntry === "string" ? message.desktopEntry : ""
+    };
+  }
+  if (message.type === "notify-result" && Number.isInteger(message.serial)
+      && Number.isInteger(message.notificationId)) {
+    return {type: "notify-result", token: String(message.serial), notificationId: message.notificationId};
+  }
+  if (message.type === "notify-closed" && Number.isInteger(message.notificationId))
+    return {type: "closed", notificationId: message.notificationId};
+  if (!Array.isArray(message.body))
     return null;
   const body = message.body.map(busctlValue);
 
@@ -584,6 +681,7 @@ function dockObstructed(clients, dock) {
 if (typeof module !== "undefined") {
   module.exports = {
     allWindowsParked,
+    appMatchesLauncherId,
     busctlMessage,
     clientMap,
     clearNotificationApp,
@@ -592,6 +690,7 @@ if (typeof module !== "undefined") {
     keyedWindows,
     matchingApps,
     nextWindow,
+    launcherMatchIds,
     launcherBadge,
     notificationAppId,
     notificationCounts,
@@ -602,6 +701,7 @@ if (typeof module !== "undefined") {
     switcherEntries,
     switcherStep,
     timings,
+    normalizeLauncherAppId,
     updateUrgentAddresses,
     updateLauncherEntries
   };

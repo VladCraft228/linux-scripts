@@ -30,6 +30,7 @@ Item {
   property var notificationEntries: new Map()
   readonly property var notificationCounts: Model.notificationCounts(notificationEntries)
   property int monitorBackoffMs: 1000
+  readonly property bool debugBadges: Quickshell.env("PRYCHAL_DEBUG") === "1"
   readonly property var groupedApps: {
     // Reading both models keeps pins and running apps in sync when apps are installed.
     const installed = DesktopEntries.applications.values;
@@ -115,11 +116,11 @@ Item {
   }
 
   function notificationBadge(app) {
-    const appId = app?.entry?.id || app?.key || "";
-    const launcher = Model.launcherBadge(launcherEntries, appId);
+    const appIds = Model.launcherMatchIds(app);
+    const launcher = Model.launcherBadge(launcherEntries, appIds);
     let fallbackCount = 0;
     for (const [id, count] of notificationCounts) {
-      if (id.trim().toLowerCase() === String(appId).trim().toLowerCase()) {
+      if (appIds.includes(Model.normalizeLauncherAppId(id))) {
         fallbackCount = count;
         break;
       }
@@ -137,6 +138,14 @@ Item {
       launcherEntries = launcher;
 
     const event = Model.parseNotificationEvent(line);
+    if (event?.type === "launcher" && debugBadges) {
+      const matches = groupedApps.filter(app => Model.appMatchesLauncherId(event.appId, app));
+      console.warn("Prychal Dock badge update", event.appId, event);
+      if (!matches.length)
+        console.warn("Prychal Dock badge app ID did not match a dock app", event.appId);
+    } else if (event?.type === "notify" && debugBadges) {
+      console.warn("Prychal Dock notification observed", event.appName, event.desktopEntry);
+    }
     if (!event)
       return;
     if (event.type === "notify") {
@@ -150,7 +159,7 @@ Item {
       notificationCalls = calls;
       return;
     }
-    if (event.type === "notify-reply") {
+    if (event.type === "notify-reply" || event.type === "notify-result") {
       const calls = new Map(notificationCalls);
       const call = calls.get(event.token);
       calls.delete(event.token);
@@ -197,19 +206,17 @@ Item {
 
   Process {
     id: notificationMonitor
-    command: ["busctl", "--user", "monitor", "--json=short",
-      "--match", "type='signal',interface='com.canonical.Unity.LauncherEntry',member='Update'",
-      "--match", "type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged'",
-      "--match", "type='method_call',interface='org.freedesktop.Notifications',member='Notify'",
-      "--match", "type='method_return',sender='org.freedesktop.Notifications'",
-      "--match", "type='signal',interface='org.freedesktop.Notifications',member='NotificationClosed'"]
+    command: ["python3", Quickshell.env("HOME")
+      + "/.config/omarchy/plugins/vladcraft228.prychal-dock/badge-monitor.py"]
     stdout: SplitParser { onRead: line => root.handleMonitorLine(line) }
+    stderr: SplitParser { onRead: line => console.warn(line) }
     onExited: (exitCode, exitStatus) => {
       monitorRestart.interval = root.monitorBackoffMs;
       root.monitorBackoffMs = Math.min(30000, root.monitorBackoffMs * 2);
       monitorRestart.restart();
       console.warn("Prychal Dock: D-Bus badge monitor exited", exitCode, exitStatus);
     }
+    onStarted: root.monitorBackoffMs = 1000
   }
 
   Timer {

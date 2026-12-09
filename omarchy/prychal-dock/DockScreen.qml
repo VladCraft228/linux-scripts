@@ -470,6 +470,7 @@ PanelWindow {
 
                 Rectangle {
                   anchors { top: parent.top; right: parent.right }
+                  z: 4
                   visible: windowCount.text !== ""
                   width: Math.max(height, windowCount.implicitWidth + 8)
                   height: 16
@@ -490,8 +491,9 @@ PanelWindow {
 
                 Rectangle {
                   anchors { top: parent.top; left: parent.left }
+                  z: 5
                   visible: panel.dock.preferences.unreadBadges && slot.unreadBadge.count > 0
-                  width: Math.max(19, unreadCount.implicitWidth + 8)
+                  width: Math.min(panel.iconSize, Math.max(19, unreadCount.implicitWidth + 8))
                   height: 16
                   radius: height / 2
                   color: "#D93644"
@@ -512,6 +514,7 @@ PanelWindow {
 
                 Rectangle {
                   anchors { top: parent.top; left: parent.left }
+                  z: 5
                   visible: panel.dock.preferences.attentionDots
                     && slot.unreadBadge.urgent
                     && (!panel.dock.preferences.unreadBadges || slot.unreadBadge.count <= 0)
@@ -525,6 +528,7 @@ PanelWindow {
 
                 Rectangle {
                   anchors { bottom: parent.bottom; left: parent.left }
+                  z: 5
                   visible: panel.dock.appUrgent(slot.modelData)
                   width: 8
                   height: 8

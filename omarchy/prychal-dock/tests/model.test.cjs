@@ -121,6 +121,65 @@ test("LauncherEntry JSON updates retain partial values and normalize Telegram ID
   });
 });
 
+test("badge helper events parse normalized IDs and sender removal", () => {
+  let records = Model.updateLauncherEntries(new Map(), JSON.stringify({
+    type: "launcher",
+    sender: ":1.42",
+    appId: "application://org.telegram.desktop.desktop",
+    count: 7,
+    countVisible: true,
+    urgent: false
+  }));
+  assert.deepEqual(Model.launcherBadge(records, ["org.telegram.desktop"]), {
+    hasCount: true, count: 7, urgent: false
+  });
+  records = Model.updateLauncherEntries(records, JSON.stringify({
+    type: "gone", sender: ":1.42"
+  }));
+  assert.equal(records.size, 0);
+
+  assert.deepEqual(Model.parseNotificationEvent(JSON.stringify({
+    type: "notify",
+    appName: "Telegram",
+    desktopEntry: "telegram-desktop.desktop",
+    serial: 12,
+    replacesId: 3
+  })), {
+    type: "notify",
+    token: "12",
+    serial: 12,
+    replacesId: 3,
+    appName: "Telegram",
+    desktopEntry: "telegram-desktop.desktop"
+  });
+  assert.equal(Model.updateLauncherEntries(records, JSON.stringify({
+    type: "notify", appName: "Telegram", desktopEntry: "org.telegram.desktop"
+  })), records);
+  assert.equal(Model.parseNotificationEvent(JSON.stringify({
+    type: "launcher", sender: ":1.42", appId: "org.telegram.desktop"
+  })), null);
+});
+
+test("launcher application IDs strip one desktop suffix and match desktop and window aliases", () => {
+  assert.equal(Model.normalizeLauncherAppId(
+    "application://org.telegram.desktop.desktop"), "org.telegram.desktop");
+  assert.equal(Model.normalizeLauncherAppId("telegram-desktop.desktop"), "telegram-desktop");
+
+  const app = {
+    key: "org.telegram.desktop",
+    entry: {id: "telegram-desktop.desktop", startupWMClass: "TelegramDesktop"},
+    windows: [{appId: "org.telegram.desktop", class: "TelegramDesktop"}]
+  };
+  for (const id of ["org.telegram.desktop", "telegram-desktop", "TelegramDesktop"]) {
+    assert.equal(Model.appMatchesLauncherId(id, app), true);
+  }
+  assert.equal(Model.appMatchesLauncherId("org.unrelated.App", app), false);
+  assert.deepEqual(Model.launcherMatchIds(app), [
+    "org.telegram.desktop", "org.telegram", "telegram-desktop.desktop",
+    "telegram-desktop", "telegramdesktop"
+  ]);
+});
+
 test("LauncherEntry records are removed when their D-Bus sender disappears", () => {
   let records = Model.updateLauncherEntries(new Map(), JSON.stringify({
     type: "signal",

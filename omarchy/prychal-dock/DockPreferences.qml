@@ -115,6 +115,17 @@ Column {
     textFormat: Text.PlainText
   }
 
+  component SettingsSectionLabel: Text {
+    width: settings.width
+    height: implicitHeight + 4
+    color: settings.quiet
+    font.family: settings.fontFamily
+    font.pixelSize: Math.max(10, settings.fontSize - 2)
+    font.bold: true
+    textFormat: Text.PlainText
+    verticalAlignment: Text.AlignBottom
+  }
+
   component SettingsChoice: SettingRow {
     id: choice
     required property string label
@@ -591,9 +602,11 @@ Column {
           onClicked: settings.chooseApp()
         }
       }
+      SettingsSectionLabel { text: "Layout" }
       SettingSlider { label: "Icon size"; key: "iconSize"; from: 32; to: 64 }
-      SettingSlider { label: "Icon padding"; key: "edgePadding"; from: 0; to: 24; step: 1; suffix: " px" }
       SettingSlider { label: "Icon spacing"; key: "spacing"; from: 0; to: 26 }
+      SettingSlider { label: "Edge padding"; key: "edgePadding"; from: 0; to: 24; step: 1; suffix: " px" }
+      SettingsSectionLabel { text: "Magnification" }
       SettingSlider { label: "Magnification"; key: "magnification"; from: 0; to: 100; suffix: "%" }
       SettingSlider {
         label: "Neighbor magnification"

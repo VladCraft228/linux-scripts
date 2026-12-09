@@ -9,7 +9,8 @@ been verified.
 ## Requirements
 
 - Omarchy 4.6, including its Quickshell `Hyprland` and `Wayland` modules.
-- Python 3, `uwsm-app`, and `gtk-launch` for launching desktop entries.
+- Python 3, `python-gobject` (PyGObject/Gio), `uwsm-app`, and `gtk-launch`.
+  The Gio badge monitor falls back to `busctl` when PyGObject is unavailable.
 - `desktop-file-utils` is optional and only needed to import standalone
   `.desktop` files by dropping them onto the dock.
 - Hyprland Lua dispatchers are needed for the optional visual Alt+Tab
@@ -28,7 +29,7 @@ target="$HOME/.config/omarchy/plugins/vladcraft228.prychal-dock"
 omarchy plugin validate . &&
 mkdir -p -- "$target" &&
 cp -- ./*.qml DockModel.js import-launchers.sh launch-desktop.py \
-  manifest.json prychal-dock.svg "$target/" &&
+  badge-monitor.py manifest.json prychal-dock.svg "$target/" &&
 omarchy-shell shell rescanPlugins
 ```
 
@@ -86,6 +87,17 @@ omarchy plugin disable omarchy.dock
   **Unread badges**, **Attention dots**, and **Count notifications for other
   apps** can be changed under **Behavior**. The notification fallback observes
   D-Bus traffic without replacing Omarchy's notification service.
+  The Gio helper requests `com.canonical.Unity` only when available, without
+  replacing or queueing behind another owner. To inspect LauncherEntry updates
+  independently, use:
+
+  ```sh
+  busctl --user status com.canonical.Unity
+  busctl --user monitor --match "type='signal',interface='com.canonical.Unity.LauncherEntry',member='Update'"
+  ```
+
+  Set `PRYCHAL_DEBUG=1` in the shell environment before starting Quickshell to
+  log badge updates and app-ID match failures.
 - Hover over a running app for window cards. Each card activates or closes one
   window. Previews capture a frame through the compositor when available and
   use the app icon otherwise. To update visible cards continuously while
