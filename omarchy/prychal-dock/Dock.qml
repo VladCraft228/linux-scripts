@@ -18,6 +18,7 @@ Item {
   property bool stockDockDisabled: false
   property var projectManifest: ({})
   readonly property var clientsByToplevel: Model.clientMap(Hyprland.toplevels.values)
+  property string ownSettingsWrite: ""
   property var sessionOrder: []
   property var startingApps: new Map()
   property int launchSerial: 0
@@ -123,12 +124,20 @@ Item {
   }
 
   function loadPreferences(text) {
+    let parsed;
     try {
-      committedPreferences = Model.settings(JSON.parse(text), initialPins());
-      settingsReady = true;
+      parsed = JSON.parse(text);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+        throw new Error("preferences must be a JSON object");
     } catch (error) {
-      console.warn("Prychal Dock: invalid preferences; leaving the file unchanged");
+      console.warn("Prychal Dock: invalid preferences; leaving the file unchanged", error);
+      Quickshell.execDetached(["omarchy-notification-send", "--app-name", "Prychal Dock",
+        "Invalid dock settings", "prychal-dock.json is invalid. Fix or remove it to restore saved dock settings."]);
+      return false;
     }
+    committedPreferences = Model.settings(parsed, initialPins());
+    settingsReady = true;
+    return true;
   }
 
   function save(values) {
@@ -136,7 +145,7 @@ Item {
       return;
     committedPreferences = Model.settings(Object.assign({}, committedPreferences, values), []);
     clearPreview();
-    settingsFile.setText(JSON.stringify(committedPreferences, null, 2) + "\n");
+    settingsSave.restart();
   }
 
   function preview(key, value) {
@@ -283,8 +292,8 @@ Item {
   }
 
   function pinEntry(entry) {
-    if (entry && !preferences.pins.includes(entry.id))
-      save({pins: preferences.pins.concat(entry.id)});
+    if (entry && !committedPreferences.pins.includes(entry.id))
+      save({pins: committedPreferences.pins.concat(entry.id)});
   }
 
   function openSettings() {
@@ -554,8 +563,18 @@ Item {
     path: Quickshell.env("HOME") + "/.config/omarchy/prychal-dock.json"
     preload: true
     atomicWrites: true
+    watchChanges: true
     printErrors: false
-    onLoaded: root.loadPreferences(text())
+    onFileChanged: reload()
+    onLoaded: {
+      if (root.ownSettingsWrite && text() === root.ownSettingsWrite) {
+        root.ownSettingsWrite = "";
+        return;
+      }
+      settingsSave.stop();
+      root.ownSettingsWrite = "";
+      root.loadPreferences(text());
+    }
     onLoadFailed: function(error) {
       if (error === FileViewError.FileNotFound)
         root.loadPreferences("{}");
@@ -564,6 +583,15 @@ Item {
     }
     onSaveFailed: function(error) {
       console.warn("Prychal Dock: could not save preferences", FileViewError.toString(error));
+    }
+  }
+
+  Timer {
+    id: settingsSave
+    interval: Model.timings.settingsSave
+    onTriggered: {
+      root.ownSettingsWrite = JSON.stringify(root.committedPreferences, null, 2) + "\n";
+      settingsFile.setText(root.ownSettingsWrite);
     }
   }
 

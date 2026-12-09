@@ -1,3 +1,7 @@
+const timings = Object.freeze({
+  settingsSave: 300
+});
+
 function normalizeId(value) {
   return typeof value === "string" ? value.trim().toLowerCase().replace(/\.desktop$/, "") : "";
 }
@@ -309,6 +313,7 @@ if (typeof module !== "undefined") {
   module.exports = {
     clientMap,
     keyedWindows,
-    switcherEntries
+    switcherEntries,
+    timings
   };
 }
