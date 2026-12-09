@@ -24,6 +24,7 @@ Item {
   property int launchSerial: 0
   property var recentWindows: []
   property var previewFrames: new Map()
+  property var urgentAddresses: new Set()
   readonly property var groupedApps: {
     // Reading both models keeps pins and running apps in sync when apps are installed.
     const installed = DesktopEntries.applications.values;
@@ -472,6 +473,16 @@ Item {
     const window = Hyprland.activeToplevel?.wayland;
     if (window && window !== recentWindows[0])
       recentWindows = [window].concat(recentWindows.filter(item => item !== window));
+    const client = clientFor(window);
+    if (client)
+      urgentAddresses = Model.updateUrgentAddresses(urgentAddresses, client.address, false);
+  }
+
+  function appUrgent(app) {
+    return !!app && app.windows.some(window => {
+      const client = clientFor(window);
+      return client && Model.isUrgent(urgentAddresses, client.address);
+    });
   }
 
   function iconFor(app) {
@@ -599,6 +610,11 @@ Item {
     target: Hyprland
     function onActiveToplevelChanged() { root.rememberFocus(); }
     function onRawEvent(event) {
+      if (event.name === "urgent")
+        root.urgentAddresses = Model.updateUrgentAddresses(root.urgentAddresses, event.data, true);
+      else if (event.name === "activewindowv2")
+        root.urgentAddresses = Model.updateUrgentAddresses(root.urgentAddresses,
+          String(event.data || "").split(",")[0], false);
       if (event.name === "custom") {
         if (event.data === "prychal.switch.next")
           switcher.step(1);

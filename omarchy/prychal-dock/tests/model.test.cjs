@@ -33,3 +33,13 @@ test("switcher entries are keyed by window and preserve recent ordering", () => 
     {key: first, app, window: first}
   ]);
 });
+
+test("urgent addresses normalize prefixes and clear without mutating prior state", () => {
+  const initial = new Set();
+  const urgent = Model.updateUrgentAddresses(initial, "0xA1B2", true);
+
+  assert.equal(Model.isUrgent(urgent, "a1b2"), true);
+  assert.equal(Model.isUrgent(initial, "a1b2"), false);
+  assert.equal(Model.isUrgent(Model.updateUrgentAddresses(urgent, "A1B2", false), "0xa1b2"), false);
+  assert.equal(Model.updateUrgentAddresses(urgent, "not-an-address", true), urgent);
+});

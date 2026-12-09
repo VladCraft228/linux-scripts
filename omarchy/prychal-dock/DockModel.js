@@ -172,6 +172,23 @@ function clientMap(clients) {
   return result;
 }
 
+function updateUrgentAddresses(addresses, address, urgent) {
+  const key = String(address || "").replace(/^0x/i, "").toLowerCase();
+  if (!/^[0-9a-f]{1,16}$/.test(key))
+    return addresses;
+  const next = new Set(addresses);
+  if (urgent)
+    next.add(key);
+  else
+    next.delete(key);
+  return next;
+}
+
+function isUrgent(addresses, address) {
+  const key = String(address || "").replace(/^0x/i, "").toLowerCase();
+  return /^[0-9a-f]{1,16}$/.test(key) && addresses.has(key);
+}
+
 function edgeRect(side, width, height, length, thickness, inset) {
   if (side === "left" || side === "right") {
     return {x: side === "left" ? inset : width - thickness - inset,
@@ -312,8 +329,10 @@ function dockObstructed(clients, dock) {
 if (typeof module !== "undefined") {
   module.exports = {
     clientMap,
+    isUrgent,
     keyedWindows,
     switcherEntries,
-    timings
+    timings,
+    updateUrgentAddresses
   };
 }

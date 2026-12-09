@@ -473,6 +473,17 @@ PanelWindow {
                     font.bold: true
                   }
                 }
+
+                Rectangle {
+                  anchors { top: parent.top; left: parent.left }
+                  visible: panel.dock.appUrgent(slot.modelData)
+                  width: 8
+                  height: 8
+                  radius: width / 2
+                  color: Commons.Color.urgent
+                  border.width: 1
+                  border.color: Commons.Color.background
+                }
               }
 
               Rectangle {
