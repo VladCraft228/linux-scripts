@@ -556,7 +556,8 @@ Column {
       ColorField { label: "Background color"; key: "backgroundColor"; themeColor: Commons.Color.background }
       SettingSlider { label: "Background opacity"; key: "opacity"; from: 0; to: 100; suffix: "%" }
       SettingSlider { label: "Corner radius"; key: "cornerRadius"; from: 0; to: 40; fallback: Math.max(16, Commons.Style.cornerRadius) }
-      SettingSlider { label: "Edge offset"; key: "bottomOffset"; from: 0; to: 40 }
+      SettingsSectionLabel { text: "Spacing" }
+      SettingSlider { label: "Screen edge offset"; key: "bottomOffset"; from: 0; to: 40 }
 
       SettingsSwitch {
         label: "Show border"
@@ -579,6 +580,7 @@ Column {
         step: 1
         suffix: " px"
       }
+      SettingSlider { label: "End padding"; key: "endPadding"; from: 0; to: 24; step: 1; suffix: " px" }
       SettingSlider {
         label: "Border opacity"
         key: "borderOpacity"
@@ -605,7 +607,6 @@ Column {
       SettingsSectionLabel { text: "Layout" }
       SettingSlider { label: "Icon size"; key: "iconSize"; from: 32; to: 64 }
       SettingSlider { label: "Icon spacing"; key: "spacing"; from: 0; to: 26 }
-      SettingSlider { label: "Edge padding"; key: "edgePadding"; from: 0; to: 24; step: 1; suffix: " px" }
       SettingsSectionLabel { text: "Magnification" }
       SettingSlider { label: "Magnification"; key: "magnification"; from: 0; to: 100; suffix: "%" }
       SettingSlider {
@@ -660,22 +661,6 @@ Column {
         selected: settings.dock.preferences.switcherLayout
         onChosen: value => settings.dock.save({switcherLayout: value})
       }
-      SettingsSwitch {
-        label: "Unread badges"
-        checked: settings.dock.preferences.unreadBadges
-        onToggled: settings.dock.save({unreadBadges: checked})
-      }
-      SettingsSwitch {
-        label: "Attention dots"
-        checked: settings.dock.preferences.attentionDots
-        onToggled: settings.dock.save({attentionDots: checked})
-      }
-      SettingsSwitch {
-        label: "Count notifications for other apps"
-        enabled: settings.dock.preferences.unreadBadges
-        checked: settings.dock.preferences.countOtherApps
-        onToggled: settings.dock.save({countOtherApps: checked})
-      }
       SettingSlider {
         label: "Hide delay"
         key: "hideDelay"
@@ -701,6 +686,7 @@ Column {
     id: indicatorsPage
     Column {
       spacing: 2
+      SettingsSectionLabel { text: "Running apps" }
       SettingsChoice {
         label: "Indicator shape"
         values: ["pill", "dot", "line", "square", "hidden"]
@@ -708,8 +694,33 @@ Column {
         selected: settings.dock.preferences.indicatorStyle
         onChosen: value => settings.dock.save({indicatorStyle: value})
       }
+      SettingSlider {
+        label: "Gap from app icon"
+        key: "indicatorGap"
+        from: 0
+        to: 20
+        suffix: " px"
+        enabled: settings.dock.preferences.indicatorStyle !== "hidden"
+      }
       ColorField { label: "Active app color"; key: "activeColor"; themeColor: Commons.Color.accent }
       ColorField { label: "Running app color"; key: "runningColor"; themeColor: Commons.Color.foreground }
+      SettingsSectionLabel { text: "Notifications" }
+      SettingsSwitch {
+        label: "Unread badges"
+        checked: settings.dock.preferences.unreadBadges
+        onToggled: settings.dock.save({unreadBadges: checked})
+      }
+      SettingsSwitch {
+        label: "Attention dots"
+        checked: settings.dock.preferences.attentionDots
+        onToggled: settings.dock.save({attentionDots: checked})
+      }
+      SettingsSwitch {
+        label: "Count notifications for other apps"
+        enabled: settings.dock.preferences.unreadBadges
+        checked: settings.dock.preferences.countOtherApps
+        onToggled: settings.dock.save({countOtherApps: checked})
+      }
     }
   }
 }

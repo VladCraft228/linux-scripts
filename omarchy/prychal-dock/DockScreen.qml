@@ -19,8 +19,9 @@ PanelWindow {
     return special && special.id !== 0 ? [workspace.id, special.id] : [workspace.id];
   }
   readonly property int iconSize: dock.preferences.iconSize
-  readonly property int iconInset: dock.preferences.edgePadding
   readonly property int borderInset: dock.preferences.borderPadding
+  readonly property int endInset: dock.preferences.endPadding
+  readonly property int indicatorGap: dock.preferences.indicatorGap
   readonly property int launchLift: 9
   readonly property int slotSize: iconSize + dock.preferences.spacing
   readonly property string side: dock.preferences.position
@@ -293,15 +294,15 @@ PanelWindow {
 
   Item {
     id: shelf
-    readonly property int baseThickness: panel.iconSize
-      + (panel.iconInset + panel.borderInset) * 2 + 2
+    readonly property int baseThickness: Model.dockBaseThickness(panel.iconSize, panel.borderInset,
+      panel.indicatorGap, panel.dock.preferences.indicatorStyle)
     readonly property int reservedThickness: Model.reservedDockThickness(panel.iconSize,
       panel.dock.preferences.magnification,
-      panel.iconInset + panel.borderInset, panel.launchLift, baseThickness)
+      panel.borderInset + Model.dockIndicatorClearance(panel.dock.preferences.indicatorStyle, panel.indicatorGap),
+      panel.launchLift, baseThickness)
     readonly property int thickness: Math.max(baseThickness + 31, reservedThickness)
-    readonly property int length: Math.min(Math.max(84, (panel.vertical ? parent.height : parent.width) - 24),
-      Math.max(106, panel.dock.apps.length * panel.slotSize
-        + (panel.iconInset + panel.borderInset) * 2 + 18))
+    readonly property int length: Model.dockLength(panel.vertical ? parent.height : parent.width,
+      panel.dock.apps.length, panel.slotSize, panel.endInset, panel.borderInset)
     property real hiddenProgress: panel.revealed ? 0 : 1
     readonly property var geometry: Model.edgeRect(panel.side, parent.width, parent.height, length,
       thickness, panel.inset - hiddenProgress * (thickness + panel.inset))
@@ -340,10 +341,10 @@ PanelWindow {
       id: strip
       anchors {
         fill: parent
-        leftMargin: (panel.side === "right" ? 0 : panel.iconInset) + panel.borderInset
-        rightMargin: (panel.side === "left" ? 0 : panel.iconInset) + panel.borderInset
-        topMargin: (panel.side === "bottom" ? 0 : panel.iconInset) + panel.borderInset
-        bottomMargin: (panel.side === "top" ? 0 : panel.iconInset) + panel.borderInset
+        leftMargin: panel.vertical ? 0 : panel.borderInset + panel.endInset
+        rightMargin: panel.vertical ? 0 : panel.borderInset + panel.endInset
+        topMargin: panel.vertical ? panel.borderInset + panel.endInset : 0
+        bottomMargin: panel.vertical ? panel.borderInset + panel.endInset : 0
       }
       contentWidth: panel.vertical ? width : appRow.width
       contentHeight: panel.vertical ? appRow.height : height
@@ -408,6 +409,9 @@ PanelWindow {
             readonly property bool allParked: Model.allWindowsParked(modelData.windows,
               window => panel.dock.isParked(window))
             readonly property var unreadBadge: panel.dock.notificationBadge(modelData)
+            readonly property string indicatorStyle: panel.dock.preferences.indicatorStyle
+            readonly property int indicatorThickness: Model.indicatorThickness(indicatorStyle, slot.active)
+            readonly property int indicatorGap: indicatorStyle === "hidden" ? 0 : panel.indicatorGap
             z: dragged ? 10 : distance < 3 ? 3 - distance : 0
             width: panel.vertical ? strip.width : panel.slotSize
             height: panel.vertical ? panel.slotSize : strip.height
@@ -445,9 +449,13 @@ PanelWindow {
                 id: appIcon
                 property real lift: 0
                 readonly property real offset: panel.nearEdge ? lift : -lift
-                x: panel.vertical ? (panel.nearEdge ? panel.iconInset : slot.width - width - panel.iconInset) + offset : (slot.width - width) / 2
-                y: panel.vertical ? (slot.height - height) / 2 : (panel.nearEdge ? panel.iconInset : slot.height - height - panel.iconInset) + offset
-                width: panel.iconSize
+                readonly property int edgeInset: panel.borderInset + 1
+                  + Model.dockIndicatorClearance(slot.indicatorStyle, slot.indicatorGap)
+                x: panel.vertical ? (panel.nearEdge ? edgeInset : slot.width - width - edgeInset) + offset
+                  : (slot.width - width) / 2
+                y: panel.vertical ? (slot.height - height) / 2
+                  : (panel.nearEdge ? edgeInset : slot.height - height - edgeInset) + offset
+                width: Model.appIconDisplaySize(panel.iconSize)
                 height: width
                 source: panel.dock.iconFor(slot.modelData)
                 sourceSize.width: 96
@@ -529,7 +537,7 @@ PanelWindow {
                 Rectangle {
                   anchors { bottom: parent.bottom; left: parent.left }
                   z: 5
-                  visible: panel.dock.appUrgent(slot.modelData)
+                  visible: panel.dock.preferences.attentionDots && panel.dock.appUrgent(slot.modelData)
                   width: 8
                   height: 8
                   radius: width / 2
@@ -540,15 +548,18 @@ PanelWindow {
               }
 
               Rectangle {
-                readonly property string style: panel.dock.preferences.indicatorStyle
+                readonly property string style: slot.indicatorStyle
                 visible: (slot.modelData.settings || slot.modelData.windows.length > 0) && style !== "hidden"
                 readonly property int length: style === "line" ? (slot.active ? 21 : 10)
                   : style === "pill" ? (slot.active ? 17 : 5) : thickness
-                readonly property int thickness: style === "line" ? 2 : style === "pill" ? 4 : slot.active ? 7 : 5
+                readonly property int thickness: slot.indicatorThickness
                 width: panel.vertical ? thickness : length
                 height: panel.vertical ? length : thickness
-                x: panel.vertical ? (panel.nearEdge ? 1 : slot.width - width - 1) : (slot.width - width) / 2
-                y: panel.vertical ? (slot.height - height) / 2 : (panel.nearEdge ? 1 : slot.height - height - 1)
+                x: panel.vertical
+                  ? (panel.nearEdge ? appIcon.x - width - slot.indicatorGap : appIcon.x + appIcon.width + slot.indicatorGap)
+                  : (slot.width - width) / 2
+                y: panel.vertical ? (slot.height - height) / 2
+                  : (panel.nearEdge ? appIcon.y - height - slot.indicatorGap : appIcon.y + appIcon.height + slot.indicatorGap)
                 radius: style === "square" || style === "line" ? 0 : thickness / 2
                 color: slot.allParked ? "transparent"
                   : slot.active ? (panel.dock.preferences.activeColor ?? Commons.Color.accent)
@@ -804,8 +815,8 @@ PanelWindow {
 
               Image {
                 anchors.centerIn: parent
-                width: 38
-                height: 38
+                width: Model.appIconDisplaySize(38)
+                height: width
                 visible: !cachedFrame.visible && (!capture.item || !capture.item.hasContent)
                 source: panel.dock.iconFor(panel.popupApp)
                 fillMode: Image.PreserveAspectFit

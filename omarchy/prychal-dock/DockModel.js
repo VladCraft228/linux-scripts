@@ -72,8 +72,9 @@ function settings(value, initialPins) {
   return {
     pins,
     iconSize: integer(input.iconSize, 44, 32, 64),
-    edgePadding: integer(input.edgePadding, 8, 0, 24),
+    endPadding: integer(input.endPadding ?? input.edgePadding, 8, 0, 24),
     borderPadding: integer(input.borderPadding, 0, 0, 24),
+    indicatorGap: integer(input.indicatorGap, 3, 0, 20),
     spacing: integer(input.spacing, 9, 0, 26),
     position: ["bottom", "top", "left", "right"].includes(input.position) ? input.position : "bottom",
     bottomOffset: integer(input.bottomOffset, 8, 0, 40),
@@ -541,9 +542,32 @@ function magnifiedScale(distance, amount, neighbors) {
   return 1 + (factors[Math.abs(distance)] || 0) * amount / 100;
 }
 
-function reservedDockThickness(iconSize, magnification, iconInset, launchLift, baseThickness) {
+function reservedDockThickness(iconSize, magnification, edgeClearance, launchLift, baseThickness) {
   const scale = magnifiedScale(0, magnification, 0);
-  return Math.max(baseThickness, Math.ceil(iconInset + iconSize * scale + launchLift + 2));
+  return Math.max(baseThickness, Math.ceil(edgeClearance + iconSize * scale + launchLift + 2));
+}
+
+function dockBaseThickness(iconSize, borderPadding, indicatorGap, indicatorStyle) {
+  return iconSize + borderPadding * 2 + dockIndicatorClearance(indicatorStyle, indicatorGap) + 2;
+}
+
+function dockIndicatorClearance(indicatorStyle, indicatorGap) {
+  return indicatorStyle === "hidden" ? 0 : 7 + indicatorGap;
+}
+
+function indicatorThickness(indicatorStyle, active) {
+  if (indicatorStyle === "hidden")
+    return 0;
+  if (indicatorStyle === "line")
+    return 2;
+  if (indicatorStyle === "pill")
+    return 4;
+  return active ? 7 : 5;
+}
+
+function dockLength(screenLength, appCount, slotSize, endPadding, borderPadding) {
+  return Math.min(Math.max(84, screenLength - 24),
+    Math.max(106, appCount * slotSize + (endPadding + borderPadding) * 2 + 18));
 }
 
 function appLabel(app) {
@@ -553,6 +577,10 @@ function appLabel(app) {
 function appPickerCellHeight(fontSize) {
   const size = Number.isFinite(fontSize) ? Math.max(1, fontSize) : 12;
   return Math.max(99, Math.ceil(54 + size * 3.4));
+}
+
+function appIconDisplaySize(size) {
+  return Math.max(1, Math.round(size * 0.85));
 }
 
 function windowCountLabel(count) {
@@ -681,12 +709,17 @@ function dockObstructed(clients, dock) {
 if (typeof module !== "undefined") {
   module.exports = {
     allWindowsParked,
+    appIconDisplaySize,
     appMatchesLauncherId,
     busctlMessage,
     clientMap,
     clearNotificationApp,
+    dockBaseThickness,
+    dockIndicatorClearance,
+    dockLength,
     edgeRect,
     isUrgent,
+    indicatorThickness,
     keyedWindows,
     matchingApps,
     nextWindow,

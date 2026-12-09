@@ -44,6 +44,12 @@ test("window cycling wraps and chooses an endpoint when current window is elsewh
   assert.equal(Model.nextWindow([], null, 1), null);
 });
 
+test("application icons scale down uniformly while preserving their aspect ratio", () => {
+  assert.equal(Model.appIconDisplaySize(44), 37);
+  assert.equal(Model.appIconDisplaySize(37), 31);
+  assert.equal(Model.appIconDisplaySize(20), 17);
+});
+
 test("switcher layout setting defaults old settings to carousel", () => {
   assert.equal(Model.settings({}, []).switcherLayout, "carousel");
   assert.equal(Model.settings({switcherLayout: "grid"}, []).switcherLayout, "grid");
@@ -53,32 +59,54 @@ test("switcher layout setting defaults old settings to carousel", () => {
   assert.equal(Model.settings({}, []).countOtherApps, true);
 });
 
-test("edge padding defaults to 8 and clamps to the supported range", () => {
-  assert.equal(Model.settings({}, []).edgePadding, 8);
+test("end padding and indicator gap normalize independently", () => {
+  assert.equal(Model.settings({}, []).endPadding, 8);
+  assert.equal(Model.settings({edgePadding: 13}, []).endPadding, 13);
+  assert.equal(Model.settings({edgePadding: 13, endPadding: 6}, []).endPadding, 6);
   assert.equal(Model.settings({}, []).borderPadding, 0);
-  assert.equal(Model.settings({edgePadding: -2}, []).edgePadding, 0);
-  assert.equal(Model.settings({edgePadding: 30}, []).edgePadding, 24);
-  assert.equal(Model.settings({edgePadding: 8.5}, []).edgePadding, 8);
+  assert.equal(Model.settings({}, []).indicatorGap, 3);
+  assert.equal(Model.settings({endPadding: -2}, []).endPadding, 0);
+  assert.equal(Model.settings({endPadding: 30}, []).endPadding, 24);
+  assert.equal(Model.settings({endPadding: 8.5}, []).endPadding, 8);
   assert.equal(Model.settings({borderPadding: -2}, []).borderPadding, 0);
   assert.equal(Model.settings({borderPadding: 30}, []).borderPadding, 24);
+  assert.equal(Model.settings({indicatorGap: -2}, []).indicatorGap, 0);
+  assert.equal(Model.settings({indicatorGap: 30}, []).indicatorGap, 20);
 });
 
-test("edge padding contributes equally to reserved thickness at every dock edge", () => {
-  const padding = 16;
-  const baseThickness = 44 + padding * 2 + 2;
-  const reserved = Model.reservedDockThickness(44, 55, padding, 9, baseThickness);
+test("border padding and indicator gap affect cross-axis thickness, not end padding", () => {
+  const baseThickness = Model.dockBaseThickness(44, 4, 3, "pill");
+  assert.equal(baseThickness, 64);
+  assert.equal(Model.dockBaseThickness(44, 5, 3, "pill"), baseThickness + 2);
+  assert.equal(Model.dockBaseThickness(44, 4, 4, "pill"), baseThickness + 1);
+  assert.equal(Model.dockBaseThickness(44, 4, 3, "hidden"), 54);
+  assert.equal(Model.dockIndicatorClearance("hidden", 10), 0);
+  assert.equal(Model.dockIndicatorClearance("dot", 3), 10);
+  assert.equal(Model.indicatorThickness("pill", true), 4);
+  assert.equal(Model.indicatorThickness("line", false), 2);
+  assert.equal(Model.indicatorThickness("dot", false), 5);
+  assert.equal(Model.indicatorThickness("dot", true), 7);
+  assert.equal(Model.indicatorThickness("hidden", true), 0);
+});
+
+test("end padding adjusts only the dock's long-axis length", () => {
+  const length = Model.dockLength(1920, 5, 53, 8, 4);
+  assert.equal(length, 307);
+  assert.equal(Model.dockLength(1920, 5, 53, 9, 4), length + 2);
+  assert.equal(Model.dockLength(1920, 5, 53, 8, 5), length + 2);
+});
+
+test("reserved thickness preserves indicator clearance on every dock edge", () => {
+  const borderPadding = 16;
+  const indicatorGap = 3;
+  const baseThickness = Model.dockBaseThickness(44, borderPadding, indicatorGap, "pill");
+  const indicatorClearance = 7 + indicatorGap;
+  const reserved = Model.reservedDockThickness(44, 55,
+    borderPadding + indicatorClearance, 9, baseThickness);
   for (const side of ["bottom", "top", "left", "right"]) {
     const rect = Model.edgeRect(side, 1920, 1080, 400, reserved, 0);
     assert.equal(side === "left" || side === "right" ? rect.width : rect.height, reserved);
   }
-});
-
-test("icon padding and border padding remain independent", () => {
-  const settings = Model.settings({edgePadding: 8, borderPadding: 12}, []);
-
-  assert.equal(settings.edgePadding, 8);
-  assert.equal(settings.borderPadding, 12);
-  assert.equal(settings.edgePadding + settings.borderPadding, 20);
 });
 
 test("grid switcher navigation moves by column and wraps", () => {

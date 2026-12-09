@@ -185,8 +185,8 @@ PanelWindow {
           Image {
             id: icon
             anchors { left: parent.left; leftMargin: 6; verticalCenter: parent.verticalCenter }
-            width: 20
-            height: 20
+            width: Model.appIconDisplaySize(20)
+            height: width
             source: switcher.dock.iconFor(card.modelData.app)
             fillMode: Image.PreserveAspectFit
           }

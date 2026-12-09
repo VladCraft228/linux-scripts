@@ -2,9 +2,11 @@
 
 The Wayland edition of [Prychal Dock](../../common/prychal-dock/). Runs as an
 Omarchy Quickshell service, follows the current shell colors, and uses the
-active Omarchy icon set for applications. Icon-set changes appear without
-restarting the shell. Targets Omarchy 4.6; Omarchy 4.5 compatibility has not
-been verified.
+active Omarchy icon set for applications. The dock, app picker and switcher
+scale app icons to 85% of their frame while preserving their aspect ratio, so
+fallback icons do not appear oversized or distorted. Icon-set changes appear
+without restarting the shell. Targets Omarchy 4.6; Omarchy 4.5 compatibility
+has not been verified.
 
 ## Requirements
 
@@ -85,8 +87,9 @@ omarchy plugin disable omarchy.dock
   windows clears that fallback count. A published LauncherEntry count takes
   precedence; its urgent state appears as an amber dot when no count is shown.
   **Unread badges**, **Attention dots**, and **Count notifications for other
-  apps** can be changed under **Behavior**. The notification fallback observes
-  D-Bus traffic without replacing Omarchy's notification service.
+  apps** can be changed under **Indicators**. The notification fallback observes
+  D-Bus traffic without replacing Omarchy's notification service. **Attention
+  dots** controls both urgent-app markers and urgent-notification dots.
   The Gio helper requests `com.canonical.Unity` only when available, without
   replacing or queueing behind another owner. To inspect LauncherEntry updates
   independently, use:
@@ -116,17 +119,20 @@ omarchy plugin disable omarchy.dock
   over a running app while dragging an ordinary local file to bring its window
   forward.
 - Right-click the dock background or select **Dock settings…** from an icon
-  menu. **Panel** controls the screen edge, offset, icon padding, colors,
-  transparency, border and corners. Icon padding defaults to 8 px and can be
-  set from 0 to 24 px. Border padding adds extra inward space between the dock
-  border and icons on all four sides, including the top, defaulting to 0 px
-  and ranging from 0 to 24 px. Icon padding and border padding are independent.
+  menu. **Panel** controls the screen edge, screen edge offset, border padding,
+  end padding, colors, transparency, border and corners. Screen edge offset
+  moves the whole dock inward from the selected monitor edge. Border padding
+  adds space between the dock frame and its contents on every side (0–24 px).
+  End padding adds space before the first and after the last icon along the
+  dock (0–24 px); it does not change the icon's distance from the screen edge.
   **Icons**
   controls size, spacing, magnification and app pinning.
   **Neighbor magnification** sets the share of the hovered icon's zoom applied
   to its closest neighbors. **Behavior** controls previews, auto-hide timing,
-  the switcher layout, unread badges, attention dots and reset. **Indicators**
-  controls the shape and the active and running app colors.
+  the switcher layout and reset. **Indicators** controls running-app marker
+  shape, the gap between each marker and its app icon, and active/running
+  colors. Its **Notifications** section controls unread count badges,
+  attention dots and whether notifications are counted for other apps.
 - Enter a color as `#RRGGBB` or select **Theme** to use the shell color. Slider
   changes preview while dragging and save on release. **Reset settings…** keeps
   pinned apps and their order.

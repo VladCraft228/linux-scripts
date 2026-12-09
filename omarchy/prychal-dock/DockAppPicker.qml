@@ -172,8 +172,8 @@ Item {
           spacing: 3
           Image {
             anchors.horizontalCenter: parent.horizontalCenter
-            width: 37
-            height: 37
+            width: Model.appIconDisplaySize(37)
+            height: width
             sourceSize: Qt.size(64, 64)
             source: picker.dock.iconFor(tile.modelData)
             fillMode: Image.PreserveAspectFit
