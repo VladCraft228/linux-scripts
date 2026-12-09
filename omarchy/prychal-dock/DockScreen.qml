@@ -729,7 +729,7 @@ PanelWindow {
                   function remember() {
                     if (!hasContent || readingFrame || width < 1 || height < 1)
                       return;
-                    const window = card.modelData;
+                    const window = card.targetWindow;
                     const dock = panel.dock;
                     readingFrame = grabToImage(result => {
                       if (liveFrame)
