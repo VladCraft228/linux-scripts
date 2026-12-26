@@ -303,8 +303,20 @@ PanelWindow {
       panel.borderInset + Model.dockIndicatorClearance(panel.dock.preferences.indicatorStyle, panel.indicatorGap),
       panel.launchLift, baseThickness)
     readonly property int thickness: Math.max(baseThickness + 31, reservedThickness)
+    readonly property int separatorCount: {
+      const seps = panel.dock.preferences.separators || [];
+      let count = 0;
+      const list = panel.dock.apps;
+      for (let i = 0; i < list.length; i++) {
+        const item = list[i];
+        const prev = i > 0 ? list[i - 1] : null;
+        const hasBefore = i > 0 && (seps.includes(item.key) || (prev && seps.includes("after:" + prev.key)));
+        if (hasBefore) count++;
+      }
+      return count;
+    }
     readonly property int length: Model.dockLength(panel.vertical ? parent.height : parent.width,
-      panel.dock.apps.length, panel.slotSize, panel.endInset, panel.borderInset)
+      panel.dock.apps.length, panel.slotSize, panel.endInset, panel.borderInset, 14, separatorCount)
     property real hiddenProgress: panel.revealed ? 0 : 1
     readonly property var geometry: Model.edgeRect(panel.side, parent.width, parent.height, length,
       thickness, panel.inset - hiddenProgress * (thickness + panel.inset))
@@ -414,9 +426,18 @@ PanelWindow {
             readonly property string indicatorStyle: panel.dock.preferences.indicatorStyle
             readonly property int indicatorThickness: Model.indicatorThickness(indicatorStyle, slot.active)
             readonly property int indicatorGap: indicatorStyle === "hidden" ? 0 : panel.indicatorGap
+            readonly property var prevApp: index > 0 ? panel.dock.apps[index - 1] : null
+            readonly property bool sepBefore: index > 0 && (
+              (panel.dock.preferences.separators || []).includes(modelData.key)
+              || (prevApp && (panel.dock.preferences.separators || []).includes("after:" + prevApp.key))
+            )
+            readonly property bool sepAfter: false
+            readonly property int sepZone: 14
+            readonly property int extraLead: sepBefore ? sepZone : 0
+            readonly property int extraTrail: 0
             z: dragged ? 10 : distance < 3 ? 3 - distance : 0
-            width: panel.vertical ? strip.width : panel.slotSize
-            height: panel.vertical ? panel.slotSize : strip.height
+            width: panel.vertical ? strip.width : panel.slotSize + extraLead + extraTrail
+            height: panel.vertical ? panel.slotSize + extraLead + extraTrail : strip.height
 
             HoverHandler {
               id: slotHover
@@ -437,8 +458,40 @@ PanelWindow {
               }
             }
 
+            readonly property int sepLength: Math.max(16, shelf.baseThickness - panel.borderInset * 2 - 14)
+            readonly property int sepCrossOffset: panel.vertical
+              ? (panel.side === "right" ? (parent.width - shelf.baseThickness) + Math.round((shelf.baseThickness - sepLength) / 2)
+                : Math.round((shelf.baseThickness - sepLength) / 2))
+              : (panel.side === "bottom" ? (parent.height - shelf.baseThickness) + Math.round((shelf.baseThickness - sepLength) / 2)
+                : Math.round((shelf.baseThickness - sepLength) / 2))
+
+            readonly property int sepThickness: panel.dock.preferences.separatorWidth || 1
+            readonly property color sepTone: panel.dock.preferences.separatorColor ?? Commons.Color.foreground
+
+            Rectangle {
+              visible: slot.sepBefore
+              x: panel.vertical ? slot.sepCrossOffset : Math.floor((slot.sepZone - slot.sepThickness) / 2)
+              y: panel.vertical ? Math.floor((slot.sepZone - slot.sepThickness) / 2) : slot.sepCrossOffset
+              width: panel.vertical ? slot.sepLength : slot.sepThickness
+              height: panel.vertical ? slot.sepThickness : slot.sepLength
+              radius: slot.sepThickness > 1 ? Math.floor(slot.sepThickness / 2) : 0
+              color: Commons.Util.alpha(slot.sepTone, (panel.dock.preferences.separatorOpacity ?? 28) / 100)
+            }
+
+            Rectangle {
+              visible: slot.sepAfter
+              x: panel.vertical ? slot.sepCrossOffset : parent.width - slot.sepZone + Math.floor((slot.sepZone - 1) / 2)
+              y: panel.vertical ? parent.height - slot.sepZone + Math.floor((slot.sepZone - 1) / 2) : slot.sepCrossOffset
+              width: panel.vertical ? slot.sepLength : 1
+              height: panel.vertical ? 1 : slot.sepLength
+              color: Commons.Util.alpha(Commons.Color.foreground, 0.28)
+            }
+
             Item {
-              anchors.fill: parent
+              x: panel.vertical ? 0 : slot.extraLead
+              y: panel.vertical ? slot.extraLead : 0
+              width: panel.vertical ? parent.width : panel.slotSize
+              height: panel.vertical ? panel.slotSize : parent.height
 
               transform: Translate {
                 x: panel.vertical ? 0 : slot.shift
@@ -780,28 +833,43 @@ PanelWindow {
                   constraintSize: Qt.size(330, 120)
                   paintCursor: false
                   id: liveFrame
-                  live: panel.dock.preferences.livePreviews
+                  live: panel.dock.preferences.livePreviews && popover.visible
                   property bool readingFrame: false
+                  property bool alive: true
+                  property var pendingGrab: null
+
+                  Component.onDestruction: {
+                    alive = false;
+                    pendingGrab = null;
+                  }
 
                   function remember() {
-                    if (!hasContent || readingFrame || width < 1 || height < 1)
+                    if (!alive || !popover.visible || !hasContent || readingFrame || width < 1 || height < 1)
                       return;
                     const window = card.targetWindow;
                     const dock = panel.dock;
-                    readingFrame = grabToImage(result => {
-                      if (liveFrame)
-                        liveFrame.readingFrame = false;
-                      if (dock)
+                    readingFrame = true;
+                    const token = grabToImage(result => {
+                      if (!liveFrame || !liveFrame.alive)
+                        return;
+                      liveFrame.readingFrame = false;
+                      liveFrame.pendingGrab = null;
+                      if (dock && window)
                         dock.rememberPreview(window, result);
                     }, Qt.size(Math.min(width, 240), height));
+                    if (token) {
+                      pendingGrab = token;
+                    } else {
+                      readingFrame = false;
+                    }
                   }
 
-                  onHasContentChanged: if (hasContent) Qt.callLater(remember)
+                  onHasContentChanged: if (hasContent && popover.visible) Qt.callLater(remember)
 
                   Timer {
                     interval: 1000
                     repeat: true
-                    running: liveFrame.live && liveFrame.hasContent
+                    running: liveFrame.alive && popover.visible && liveFrame.live && liveFrame.hasContent
                     onTriggered: liveFrame.remember()
                   }
                 }
@@ -853,52 +921,116 @@ PanelWindow {
             if (panel.popupMode !== "menu" || !panel.popupApp)
               return [];
             const app = panel.popupApp;
-            if (app.settings)
-              return [{ label: "Close settings", action: () => panel.dock.closeSettings() }];
             const items = [];
+            const appIdx = panel.dock.apps.findIndex(item => item.key === app.key);
+            const isFirst = appIdx <= 0;
+            const isLast = appIdx < 0 || appIdx >= panel.dock.apps.length - 1;
+            const seps = panel.dock.preferences.separators || [];
+            const prevItem = !isFirst ? panel.dock.apps[appIdx - 1] : null;
+            const nextItem = !isLast ? panel.dock.apps[appIdx + 1] : null;
+            const hasBefore = !isFirst && (seps.includes(app.key) || (prevItem && seps.includes("after:" + prevItem.key)));
+            const hasAfter = !isLast && (seps.includes("after:" + app.key) || (nextItem && seps.includes(nextItem.key)));
+
+            function toggleGapBefore() {
+              const cleaned = seps.filter(x => x !== app.key && (!prevItem || x !== "after:" + prevItem.key));
+              panel.dock.save({ separators: hasBefore ? cleaned : cleaned.concat(app.key) });
+            }
+            function toggleGapAfter() {
+              const cleaned = seps.filter(x => x !== "after:" + app.key && (!nextItem || x !== nextItem.key));
+              const target = nextItem ? nextItem.key : ("after:" + app.key);
+              panel.dock.save({ separators: hasAfter ? cleaned : cleaned.concat(target) });
+            }
+
+            if (app.settings) {
+              if (panel.dock.settingsOpen)
+                items.push({ label: "Close settings", action: () => panel.dock.closeSettings() });
+              if (panel.dock.preferences.pinSettings)
+                items.push({ label: "Unpin from dock", action: () => panel.dock.save({ pinSettings: false }) });
+              if (!isFirst || !isLast) {
+                if (items.length) items.push({ divider: true });
+                if (!isFirst)
+                  items.push({ label: hasBefore ? "Remove separator before" : "Add separator before", action: toggleGapBefore });
+                if (!isLast)
+                  items.push({ label: hasAfter ? "Remove separator after" : "Add separator after", action: toggleGapAfter });
+              }
+              items.push({ divider: true });
+              items.push({ label: "Dock settings\u2026", action: () => panel.dock.openSettings() });
+              return items;
+            }
             if (app.entry) {
               items.push({ label: "Launch new window", action: () => panel.dock.launchEntry(app.entry) });
               for (const desktopAction of app.entry.actions || []) {
                 if (desktopAction.name)
                   items.push({ label: desktopAction.name, action: () => desktopAction.execute() });
               }
-              items.push({ label: app.pinned ? "Unpin" : "Pin to dock", action: () => panel.dock.togglePin(app) });
             }
-            if (app.windows.length)
+            if (app.windows.length) {
+              if (items.length) items.push({ divider: true });
               items.push({ label: app.windows.length === 1 ? "Close window" : "Close all windows",
                            action: () => app.windows.slice().forEach(window => window.close()) });
-            items.push({ label: "Dock settings…", action: () => panel.dock.openSettings() });
+            }
+            if (items.length) items.push({ divider: true });
+            if (app.entry)
+              items.push({ label: app.pinned ? "Unpin" : "Pin to dock", action: () => panel.dock.togglePin(app) });
+            if (!isFirst) {
+              items.push({
+                label: hasBefore ? "Remove separator before" : "Add separator before",
+                action: toggleGapBefore
+              });
+            }
+            if (!isLast) {
+              items.push({
+                label: hasAfter ? "Remove separator after" : "Add separator after",
+                action: toggleGapAfter
+              });
+            }
+            items.push({ divider: true });
+            items.push({ label: "Dock settings\u2026", action: () => panel.dock.openSettings() });
             return items;
           }
 
-          Button {
-            id: menuAction
+          Item {
+            id: menuRow
             required property var modelData
             width: actions.width
-            height: Math.max(30, font.pixelSize + 14)
-            leftPadding: 10
-            rightPadding: 10
-            text: modelData.label
-            hoverEnabled: true
-            font.family: Commons.Style.font.menuFamily || Commons.Style.font.family
-            font.pixelSize: Commons.Style.font.body || 12
-            background: Rectangle {
-              color: menuAction.hovered || menuAction.down || menuAction.visualFocus
-                ? Commons.Color.menu.selectedBackground : "transparent"
-              border.width: menuAction.visualFocus ? 1 : 0
-              border.color: Commons.Color.menu.selectedText
+            height: modelData.divider ? 7 : Math.max(30, menuBtn.font.pixelSize + 14)
+
+            Rectangle {
+              visible: !!menuRow.modelData.divider
+              anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: 6; rightMargin: 6 }
+              height: 1
+              color: Commons.Util.alpha(Commons.Color.menu.border, 0.5)
             }
-            contentItem: Text {
-              text: menuAction.text
-              font: menuAction.font
-              color: menuAction.hovered || menuAction.down || menuAction.visualFocus
-                ? Commons.Color.menu.selectedText : Commons.Color.menu.text
-              verticalAlignment: Text.AlignVCenter
-              elide: Text.ElideRight
-            }
-            onClicked: {
-              modelData.action();
-              panel.closePopup();
+
+            Button {
+              id: menuBtn
+              visible: !menuRow.modelData.divider
+              anchors.fill: parent
+              leftPadding: 10
+              rightPadding: 10
+              text: menuRow.modelData.label || ""
+              hoverEnabled: true
+              font.family: Commons.Style.font.menuFamily || Commons.Style.font.family
+              font.pixelSize: Commons.Style.font.body || 12
+              background: Rectangle {
+                color: menuBtn.hovered || menuBtn.down || menuBtn.visualFocus
+                  ? Commons.Color.menu.selectedBackground : "transparent"
+                border.width: menuBtn.visualFocus ? 1 : 0
+                border.color: Commons.Color.menu.selectedText
+              }
+              contentItem: Text {
+                text: menuBtn.text
+                font: menuBtn.font
+                color: menuBtn.hovered || menuBtn.down || menuBtn.visualFocus
+                  ? Commons.Color.menu.selectedText : Commons.Color.menu.text
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+              }
+              onClicked: {
+                if (menuRow.modelData.action)
+                  menuRow.modelData.action();
+                panel.closePopup();
+              }
             }
           }
         }

@@ -31,21 +31,18 @@ target="$HOME/.config/omarchy/plugins/vladcraft228.prychal-dock"
 omarchy plugin validate . &&
 mkdir -p -- "$target" &&
 cp -- ./*.qml DockModel.js import-launchers.sh launch-desktop.py \
-  badge-monitor.py manifest.json prychal-dock.svg "$target/" &&
+  badge-monitor.py hyprland-titlebars.lua manifest.json prychal-dock.svg "$target/" &&
 omarchy-shell shell rescanPlugins
 ```
 
 The registry scan completes asynchronously. Once `omarchy plugin list` shows
-`vladcraft228.prychal-dock`, enable it:
-
-```sh
-omarchy plugin enable vladcraft228.prychal-dock && omarchy restart shell
-```
-
-On Omarchy builds with the stock dock, disable it to use a single dock:
+`vladcraft228.prychal-dock`, disable the stock dock and enable Prychal (Prychal
+automatically keeps `omarchy-dock visibility` at `hidden` when it was `off` so
+window titlebar minimize buttons continue parking windows):
 
 ```sh
 omarchy plugin disable omarchy.dock
+omarchy plugin enable vladcraft228.prychal-dock && omarchy restart shell
 ```
 
 ## Use
@@ -64,8 +61,9 @@ omarchy plugin disable omarchy.dock
 - **Reserve screen space** includes the edge offset and the maximum icon size
   during magnification or launch animation. Pop-up menus and previews still
   open over the workspace.
-- If Omarchy adds a second titlebar to the Settings or Apps window, load
-  `hyprland-titlebars.lua` from your Hyprland Lua overrides.
+- If Omarchy adds a second titlebar to the Settings or Apps window, add this
+  one line to `~/.config/hypr/looknfeel.lua`:
+  `dofile(os.getenv("HOME") .. "/.config/omarchy/plugins/vladcraft228.prychal-dock/hyprland-titlebars.lua")`
 - Left-click an icon to launch its app or bring a window forward. Clicking an
   active window parks it in Omarchy's `special:minimized` workspace. Click it
   again to restore it onto the workspace where you clicked the dock.
@@ -109,7 +107,8 @@ omarchy plugin disable omarchy.dock
   the preview is open, enable **Live window previews** under **Behavior**.
   Up to 12 recent thumbnails stay in memory for windows the compositor can no
   longer capture. No screenshots are saved to disk.
-- Right-click an icon to pin, unpin, launch another window, run its desktop
+- Right-click an icon to pin, unpin, add or remove separators before/after
+  an icon, launch another window, run its desktop
   actions (such as opening a private browser window), or close its windows.
   Drag icons to reorder them. Pinned order is saved; running app order
   lasts until the app closes or the shell restarts. Drop outside the dock to
@@ -118,20 +117,14 @@ omarchy plugin disable omarchy.dock
   edited launcher from the same path updates its existing dock entry. Hover
   over a running app while dragging an ordinary local file to bring its window
   forward.
-- Right-click the dock background or select **Dock settings…** from an icon
-  menu. **Panel** controls the screen edge, screen edge offset, border padding,
-  end padding, colors, transparency, border and corners. Screen edge offset
-  moves the whole dock inward from the selected monitor edge. Border padding
-  adds space between the dock frame and its contents on every side (0–24 px).
-  Inner-side padding adds room on the side facing the screen center without
-  moving the icons (so for a bottom dock it adds space above the icons).
-  Hover zoom clearance reserves a separate buffer on that side for magnified
-  icons; it defaults to the existing icon-size allowance and can be adjusted
-  independently.
-  End padding adds space before the first and after the last icon along the
-  dock (0–24 px); it does not change the icon's distance from the screen edge.
-  **Icons**
-  controls size, spacing, magnification and app pinning.
+- Right-click the dock background, click the pinned Settings icon, or select
+  **Dock settings…** from an icon menu. **Panel** controls the screen edge,
+  screen edge offset (0–32 px), dock padding (0–24 px, symmetrically applied on
+  all sides while icon hover clearance is computed automatically), colors,
+  transparency, border and corners.
+  **Icons** controls icon size, spacing, magnification, app pinning, whether
+  the **Dock Settings** icon is pinned on the dock, and separator styling
+  (color, width, and opacity).
   **Neighbor magnification** sets the share of the hovered icon's zoom applied
   to its closest neighbors. **Behavior** controls previews, auto-hide timing,
   the switcher layout and reset. **Indicators** controls running-app marker

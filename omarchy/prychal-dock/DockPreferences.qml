@@ -20,7 +20,7 @@ Column {
     const row = pageLoader.item?.children.find(item => item.keyboardTarget && item.enabled);
     if (row) row.keyboardTarget.forceActiveFocus(Qt.TabFocusReason);
   }
-  readonly property int labelWidth: Math.min(width * 0.44, Math.max(155, fontSize * 15))
+  readonly property int labelWidth: Math.min(width * 0.48, Math.max(210, fontSize * 15))
   readonly property int controlHeight: Math.max(28, fontSize + 14)
   readonly property color quiet: Commons.Util.alpha(Commons.Color.menu.text, 0.68)
   readonly property color outline: Commons.Util.alpha(Commons.Color.menu.border, 0.48)
@@ -553,13 +553,19 @@ Column {
         selected: settings.dock.preferences.position
         onChosen: value => settings.dock.save({position: value})
       }
-      ColorField { label: "Background color"; key: "backgroundColor"; themeColor: Commons.Color.background }
+      ColorField { label: "Background color"; key: "backgroundColor"; themeColor: Commons.Color.background; enabled: settings.dock.preferences.opacity > 0 }
       SettingSlider { label: "Background opacity"; key: "opacity"; from: 0; to: 100; suffix: "%" }
-      SettingSlider { label: "Corner radius"; key: "cornerRadius"; from: 0; to: 40; fallback: Math.max(16, Commons.Style.cornerRadius) }
+      SettingSlider { label: "Corner radius"; key: "cornerRadius"; from: 0; to: 40; fallback: Math.max(16, Commons.Style.cornerRadius); enabled: settings.dock.preferences.opacity > 0 || settings.dock.preferences.borderEnabled }
       SettingsSectionLabel { text: "Spacing" }
-      SettingSlider { label: "Screen edge offset"; key: "bottomOffset"; from: 0; to: 40 }
-      SettingSlider { label: "Hover zoom clearance"; key: "hoverPadding"; from: 0; to: 40 }
-      SettingSlider { label: "Inner-side padding"; key: "innerPadding"; from: 0; to: 40 }
+      SettingSlider { label: "Screen edge offset"; key: "bottomOffset"; from: 0; to: 32 }
+      SettingSlider {
+        label: "Dock padding"
+        key: "borderPadding"
+        from: 0
+        to: 24
+        step: 1
+        suffix: " px"
+      }
 
       SettingsSwitch {
         label: "Show border"
@@ -574,15 +580,6 @@ Column {
         enabled: settings.dock.preferences.borderEnabled
       }
       SettingSlider { label: "Border width"; key: "borderWidth"; from: 1; to: 8; enabled: settings.dock.preferences.borderEnabled }
-      SettingSlider {
-        label: "Border padding"
-        key: "borderPadding"
-        from: 0
-        to: 24
-        step: 1
-        suffix: " px"
-      }
-      SettingSlider { label: "End padding"; key: "endPadding"; from: 0; to: 24; step: 1; suffix: " px" }
       SettingSlider {
         label: "Border opacity"
         key: "borderOpacity"
@@ -609,6 +606,31 @@ Column {
       SettingsSectionLabel { text: "Layout" }
       SettingSlider { label: "Icon size"; key: "iconSize"; from: 32; to: 64 }
       SettingSlider { label: "Icon spacing"; key: "spacing"; from: 0; to: 26 }
+      SettingsSwitch { label: "Show Settings icon on dock"; checked: settings.dock.preferences.pinSettings; onToggled: settings.dock.save({pinSettings: checked}) }
+      ColorField {
+        label: "Separator color"
+        key: "separatorColor"
+        themeColor: Commons.Color.foreground
+        enabled: (settings.dock.preferences.separators || []).length > 0
+      }
+      SettingSlider {
+        label: "Separator width"
+        key: "separatorWidth"
+        from: 1
+        to: 6
+        step: 1
+        suffix: " px"
+        enabled: (settings.dock.preferences.separators || []).length > 0
+      }
+      SettingSlider {
+        label: "Separator opacity"
+        key: "separatorOpacity"
+        from: 0
+        to: 100
+        step: 1
+        suffix: "%"
+        enabled: (settings.dock.preferences.separators || []).length > 0
+      }
       SettingsSectionLabel { text: "Magnification" }
       SettingSlider { label: "Magnification"; key: "magnification"; from: 0; to: 100; suffix: "%" }
       SettingSlider {
@@ -636,6 +658,14 @@ Column {
         enabled: !settings.dock.preferences.autoHide
         checked: settings.dock.preferences.reserveSpace === true
         onToggled: settings.dock.save({reserveSpace: checked})
+      }
+      Text {
+        text: "Disabled while Auto-hide is enabled."
+        visible: settings.dock.preferences.autoHide
+        leftPadding: settings.labelWidth + 9
+        font.pixelSize: fontSize - 1
+        color: Commons.Color.foregroundMuted
+        font.family: settings.fontFamily
       }
       SettingsChoice {
         label: "Hide when"
@@ -672,7 +702,7 @@ Column {
         suffix: " ms"
         enabled: settings.dock.preferences.autoHide
       }
-      SettingSlider { label: "Slide duration"; key: "animationDuration"; from: 60; to: 500; step: 5; suffix: " ms" }
+      SettingSlider { label: "Slide duration"; key: "animationDuration"; from: 60; to: 500; step: 5; suffix: " ms"; enabled: settings.dock.preferences.autoHide }
       SettingRow {
         keyboardTarget: reset
         SettingsButton {
@@ -704,8 +734,8 @@ Column {
         suffix: " px"
         enabled: settings.dock.preferences.indicatorStyle !== "hidden"
       }
-      ColorField { label: "Active app color"; key: "activeColor"; themeColor: Commons.Color.accent }
-      ColorField { label: "Running app color"; key: "runningColor"; themeColor: Commons.Color.foreground }
+      ColorField { label: "Active app color"; key: "activeColor"; themeColor: Commons.Color.accent; enabled: settings.dock.preferences.indicatorStyle !== "hidden" }
+      ColorField { label: "Running app color"; key: "runningColor"; themeColor: Commons.Color.foreground; enabled: settings.dock.preferences.indicatorStyle !== "hidden" }
       SettingsSectionLabel { text: "Notifications" }
       SettingsSwitch {
         label: "Unread badges"
@@ -719,7 +749,7 @@ Column {
       }
       SettingsSwitch {
         label: "Count notifications for other apps"
-        enabled: settings.dock.preferences.unreadBadges
+        enabled: settings.dock.preferences.unreadBadges || settings.dock.preferences.attentionDots
         checked: settings.dock.preferences.countOtherApps
         onToggled: settings.dock.save({countOtherApps: checked})
       }

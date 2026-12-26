@@ -235,7 +235,10 @@ def monitor():
         return message
 
     monitor_connection.add_filter(filter_message, None)
-    GLib.MainLoop().run()
+    try:
+        GLib.MainLoop().run()
+    except Exception as error:
+        emit({"type": "monitor-error", "error": str(error)})
 
 
 def main():

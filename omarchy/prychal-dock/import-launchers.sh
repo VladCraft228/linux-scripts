@@ -28,7 +28,7 @@ for path in "$@"; do
   else
     [[ $(stat -c %s -- "$source") -le 1048576 ]] || exit 1
     desktop-file-validate "$source" >/dev/null
-    grep -Fxq 'Type=Application' "$source"
+    grep -Eq '^[[:space:]]*Type[[:space:]]*=[[:space:]]*Application[[:space:]]*$' "$source"
     checksum=$(printf '%s' "$source" | sha256sum)
     id="prychal-import-${checksum%% *}"
     sources+=("$source")

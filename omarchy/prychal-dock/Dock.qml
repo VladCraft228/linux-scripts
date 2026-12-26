@@ -54,7 +54,9 @@ Item {
   })
   readonly property var apps: {
     const ordered = Model.orderedApps(groupedApps, sessionOrder);
-    return settingsOpen ? ordered.concat(settingsApp) : ordered;
+    if (settingsOpen || committedPreferences.pinSettings)
+      return ordered.concat(settingsApp);
+    return ordered;
   }
 
   onGroupedAppsChanged: {
@@ -248,6 +250,8 @@ Item {
       console.warn("Prychal Dock: invalid preferences; leaving the file unchanged", error);
       Quickshell.execDetached(["omarchy-notification-send", "--app-name", "Prychal Dock",
         "Invalid dock settings", "prychal-dock.json is invalid. Fix or remove it to restore saved dock settings."]);
+      committedPreferences = Model.settings({}, initialPins());
+      settingsReady = true;
       return false;
     }
     committedPreferences = Model.settings(parsed, initialPins());
@@ -399,6 +403,12 @@ Item {
   }
 
   Process {
+    id: ensureDockMinimizeState
+    running: true
+    command: ["bash", "-c", "if [ \"$(omarchy-dock visibility 2>/dev/null)\" = \"off\" ]; then omarchy-dock visibility hidden; fi"]
+  }
+
+  Process {
     id: desktopImport
     property string beforeKey
 
@@ -416,8 +426,12 @@ Item {
   }
 
   function pinEntry(entry) {
-    if (entry && !committedPreferences.pins.includes(entry.id))
+    if (entry && !committedPreferences.pins.includes(entry.id)) {
+      const key = Model.normalizeId(entry.id);
+      if (!sessionOrder.includes(key))
+        sessionOrder = sessionOrder.concat(key);
       save({pins: committedPreferences.pins.concat(entry.id)});
+    }
   }
 
   function openSettings() {
@@ -439,11 +453,38 @@ Item {
     return nativeAppsBridge.toggle();
   }
 
+  function toggleSeparatorBefore(key) {
+    const seps = committedPreferences.separators || [];
+    const next = seps.includes(key) ? seps.filter(x => x !== key) : seps.concat(key);
+    save({separators: next});
+  }
+  function toggleSeparatorAfter(key) {
+    // store as "after:<key>"
+    const token = "after:" + key;
+    const seps = committedPreferences.separators || [];
+    const next = seps.includes(token) ? seps.filter(x => x !== token) : seps.concat(token);
+    save({separators: next});
+  }
   function toggleAppPin(entry) {
     if (!settingsReady || !entry)
       return;
     const pins = committedPreferences.pins;
-    save({pins: pins.includes(entry.id) ? pins.filter(id => id !== entry.id) : pins.concat(entry.id)});
+    const nextPins = pins.includes(entry.id) ? pins.filter(id => id !== entry.id) : pins.concat(entry.id);
+    // Keep pinned apps in their saved order instead of appending them after running apps.
+    if (!pins.includes(entry.id)) {
+      const key = Model.normalizeId(entry.id);
+      if (!sessionOrder.includes(key))
+        sessionOrder = sessionOrder.concat(key);
+    } else {
+      const removedKey = Model.normalizeId(entry.id);
+      sessionOrder = sessionOrder.filter(key => key !== removedKey);
+      const nextSeps = (committedPreferences.separators || []).filter(
+        s => s !== removedKey && s !== "after:" + removedKey
+      );
+      save({pins: nextPins, separators: nextSeps});
+      return;
+    }
+    save({pins: nextPins});
   }
 
   function toggleApps() {

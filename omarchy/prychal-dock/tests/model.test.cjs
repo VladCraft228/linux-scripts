@@ -60,23 +60,16 @@ test("switcher layout setting defaults old settings to carousel", () => {
 });
 
 test("end padding and indicator gap normalize independently", () => {
-  assert.equal(Model.settings({}, []).endPadding, 8);
-  assert.equal(Model.settings({edgePadding: 13}, []).endPadding, 13);
-  assert.equal(Model.settings({edgePadding: 13, endPadding: 6}, []).endPadding, 6);
+  assert.equal(Model.settings({}, []).endPadding, 0);
+  assert.equal(Model.settings({borderPadding: 8}, []).endPadding, 0);
   assert.equal(Model.settings({}, []).borderPadding, 0);
   assert.equal(Model.settings({}, []).innerPadding, 0);
+  assert.equal(Model.settings({borderPadding: 8}, []).innerPadding, 0);
   assert.equal(Model.settings({}, []).hoverPadding, 7);
   assert.equal(Model.settings({iconSize: 64}, []).hoverPadding, 10);
   assert.equal(Model.settings({}, []).indicatorGap, 3);
-  assert.equal(Model.settings({endPadding: -2}, []).endPadding, 0);
-  assert.equal(Model.settings({endPadding: 30}, []).endPadding, 24);
-  assert.equal(Model.settings({endPadding: 8.5}, []).endPadding, 8);
   assert.equal(Model.settings({borderPadding: -2}, []).borderPadding, 0);
   assert.equal(Model.settings({borderPadding: 30}, []).borderPadding, 24);
-  assert.equal(Model.settings({innerPadding: -2}, []).innerPadding, 0);
-  assert.equal(Model.settings({innerPadding: 50}, []).innerPadding, 40);
-  assert.equal(Model.settings({hoverPadding: -2}, []).hoverPadding, 0);
-  assert.equal(Model.settings({hoverPadding: 50}, []).hoverPadding, 40);
   assert.equal(Model.settings({indicatorGap: -2}, []).indicatorGap, 0);
   assert.equal(Model.settings({indicatorGap: 30}, []).indicatorGap, 20);
 });
@@ -112,8 +105,8 @@ test("shelf base thickness applies hover clearance and inner-side padding indepe
 
 test("end padding adjusts only the dock's long-axis length", () => {
   const length = Model.dockLength(1920, 5, 53, 8, 4);
-  assert.equal(length, 307);
-  assert.equal(Model.dockLength(1920, 5, 53, 9, 4), length + 2);
+  assert.equal(length, 291);
+  assert.equal(Model.dockLength(1920, 5, 53, 9, 4), length);
   assert.equal(Model.dockLength(1920, 5, 53, 8, 5), length + 2);
 });
 
@@ -342,4 +335,9 @@ test("restore-all command validates addresses and preserves fullscreen restore t
   assert.match(command, /follow = false/);
   assert.match(command, /fullscreen_state/);
   assert.equal((command.match(/address:0x1a/g) || []).length, 1);
+});
+
+test("separators normalize to string array", () => {
+  assert.deepEqual(Model.settings({separators: ["a", 1, "b"]}, []).separators, ["a", "b"]);
+  assert.deepEqual(Model.settings({}, []).separators, []);
 });

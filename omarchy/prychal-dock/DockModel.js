@@ -70,17 +70,24 @@ function settings(value, initialPins) {
     typeof id === "string" && /^[A-Za-z0-9_.-]{1,200}$/.test(id)
   ))).slice(0, 64);
   const iconSize = integer(input.iconSize, 44, 32, 64);
+  const borderPadding = integer(input.borderPadding, 0, 0, 24);
+  const autoClearance = Math.max(0, iconSize - appIconDisplaySize(iconSize));
   return {
     pins,
     iconSize,
-    endPadding: integer(input.endPadding ?? input.edgePadding, 8, 0, 24),
-    borderPadding: integer(input.borderPadding, 0, 0, 24),
-    innerPadding: integer(input.innerPadding, 0, 0, 40),
-    hoverPadding: integer(input.hoverPadding, iconSize - appIconDisplaySize(iconSize), 0, 40),
+    endPadding: 0,
+    borderPadding,
+    innerPadding: 0,
+    hoverPadding: Math.min(40, autoClearance),
     indicatorGap: integer(input.indicatorGap, 3, 0, 20),
     spacing: integer(input.spacing, 9, 0, 26),
     position: ["bottom", "top", "left", "right"].includes(input.position) ? input.position : "bottom",
-    bottomOffset: integer(input.bottomOffset, 8, 0, 40),
+    bottomOffset: integer(input.bottomOffset ?? input.edgeOffset, 6, 0, 32),
+    pinSettings: input.pinSettings !== false,
+    separators: Array.isArray(input.separators) ? input.separators.filter(x=>typeof x==="string") : [],
+    separatorWidth: integer(input.separatorWidth, 1, 1, 6),
+    separatorColor: hexColor(input.separatorColor),
+    separatorOpacity: integer(input.separatorOpacity, 28, 0, 100),
     opacity: integer(input.opacity, 85, 0, 100),
     backgroundColor: hexColor(input.backgroundColor),
     borderEnabled: input.borderEnabled !== false,
@@ -358,10 +365,9 @@ function launcherBadge(records, appId) {
   for (const record of records.values()) {
     if (!ids.has(normalizeLauncherAppId(record.appId)))
       continue;
-    if (Number.isInteger(record.count)) {
+    if (Number.isInteger(record.count) && record.countVisible === true) {
       hasCount = true;
-      if (record.countVisible === true)
-        count = Math.min(1_000_000, count + record.count);
+      count = Math.min(1_000_000, count + record.count);
     }
     if (record.urgent === true)
       urgent = true;
@@ -569,9 +575,10 @@ function indicatorThickness(indicatorStyle, active) {
   return active ? 7 : 5;
 }
 
-function dockLength(screenLength, appCount, slotSize, endPadding, borderPadding) {
+function dockLength(screenLength, appCount, slotSize, endPadding, borderPadding, separatorWidth = 0, separatorCount = 0) {
+  separatorWidth = separatorWidth || 8;
   return Math.min(Math.max(84, screenLength - 24),
-    Math.max(106, appCount * slotSize + (endPadding + borderPadding) * 2 + 18));
+    Math.max(106, appCount * slotSize + borderPadding * 2 + separatorCount * separatorWidth + 18));
 }
 
 function appLabel(app) {
