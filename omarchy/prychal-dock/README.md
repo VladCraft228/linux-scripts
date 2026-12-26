@@ -123,6 +123,11 @@ omarchy plugin disable omarchy.dock
   end padding, colors, transparency, border and corners. Screen edge offset
   moves the whole dock inward from the selected monitor edge. Border padding
   adds space between the dock frame and its contents on every side (0–24 px).
+  Inner-side padding adds room on the side facing the screen center without
+  moving the icons (so for a bottom dock it adds space above the icons).
+  Hover zoom clearance reserves a separate buffer on that side for magnified
+  icons; it defaults to the existing icon-size allowance and can be adjusted
+  independently.
   End padding adds space before the first and after the last icon along the
   dock (0–24 px); it does not change the icon's distance from the screen edge.
   **Icons**
@@ -173,9 +178,23 @@ hl.unbind("ALT + TAB")
 hl.unbind("ALT + SHIFT + TAB")
 hl.bind("ALT + TAB", hl.dsp.event("prychal.switch.next"))
 hl.bind("ALT + SHIFT + TAB", hl.dsp.event("prychal.switch.previous"))
-for _, key in ipairs({ "Alt_L", "Alt_R" }) do
-  hl.bind(key, hl.dsp.event("prychal.switch.commit"),
-    { release = true, ignore_mods = true, non_consuming = true })
+-- Hyprland reports XKB keycodes (evdev + 8): 64 = Alt_L, 108 = Alt_R.
+do
+  local down = {}
+  local commit = hl.dsp.event("prychal.switch.commit")
+  hl.on("input.keyboard.key", function(code, _, state)
+    if code ~= 64 and code ~= 108 then
+      return
+    end
+    if state == 1 then
+      down[code] = true
+    elseif state == 0 then
+      down[code] = nil
+      if next(down) == nil then
+        hl.dispatch(commit)
+      end
+    end
+  end)
 end
 ```
 

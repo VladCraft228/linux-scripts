@@ -69,11 +69,14 @@ function settings(value, initialPins) {
   const pins = Array.from(new Set(ids.filter(id =>
     typeof id === "string" && /^[A-Za-z0-9_.-]{1,200}$/.test(id)
   ))).slice(0, 64);
+  const iconSize = integer(input.iconSize, 44, 32, 64);
   return {
     pins,
-    iconSize: integer(input.iconSize, 44, 32, 64),
+    iconSize,
     endPadding: integer(input.endPadding ?? input.edgePadding, 8, 0, 24),
     borderPadding: integer(input.borderPadding, 0, 0, 24),
+    innerPadding: integer(input.innerPadding, 0, 0, 40),
+    hoverPadding: integer(input.hoverPadding, iconSize - appIconDisplaySize(iconSize), 0, 40),
     indicatorGap: integer(input.indicatorGap, 3, 0, 20),
     spacing: integer(input.spacing, 9, 0, 26),
     position: ["bottom", "top", "left", "right"].includes(input.position) ? input.position : "bottom",
@@ -547,8 +550,9 @@ function reservedDockThickness(iconSize, magnification, edgeClearance, launchLif
   return Math.max(baseThickness, Math.ceil(edgeClearance + iconSize * scale + launchLift + 2));
 }
 
-function dockBaseThickness(iconSize, borderPadding, indicatorGap, indicatorStyle) {
-  return iconSize + borderPadding * 2 + dockIndicatorClearance(indicatorStyle, indicatorGap) + 2;
+function dockBaseThickness(iconSize, borderPadding, indicatorGap, indicatorStyle, innerPadding = 0, hoverPadding = 0) {
+  return iconSize + borderPadding * 2 + dockIndicatorClearance(indicatorStyle, indicatorGap)
+    + innerPadding + hoverPadding + 2;
 }
 
 function dockIndicatorClearance(indicatorStyle, indicatorGap) {

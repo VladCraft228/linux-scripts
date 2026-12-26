@@ -558,6 +558,8 @@ Column {
       SettingSlider { label: "Corner radius"; key: "cornerRadius"; from: 0; to: 40; fallback: Math.max(16, Commons.Style.cornerRadius) }
       SettingsSectionLabel { text: "Spacing" }
       SettingSlider { label: "Screen edge offset"; key: "bottomOffset"; from: 0; to: 40 }
+      SettingSlider { label: "Hover zoom clearance"; key: "hoverPadding"; from: 0; to: 40 }
+      SettingSlider { label: "Inner-side padding"; key: "innerPadding"; from: 0; to: 40 }
 
       SettingsSwitch {
         label: "Show border"

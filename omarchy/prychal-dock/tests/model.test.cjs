@@ -64,12 +64,19 @@ test("end padding and indicator gap normalize independently", () => {
   assert.equal(Model.settings({edgePadding: 13}, []).endPadding, 13);
   assert.equal(Model.settings({edgePadding: 13, endPadding: 6}, []).endPadding, 6);
   assert.equal(Model.settings({}, []).borderPadding, 0);
+  assert.equal(Model.settings({}, []).innerPadding, 0);
+  assert.equal(Model.settings({}, []).hoverPadding, 7);
+  assert.equal(Model.settings({iconSize: 64}, []).hoverPadding, 10);
   assert.equal(Model.settings({}, []).indicatorGap, 3);
   assert.equal(Model.settings({endPadding: -2}, []).endPadding, 0);
   assert.equal(Model.settings({endPadding: 30}, []).endPadding, 24);
   assert.equal(Model.settings({endPadding: 8.5}, []).endPadding, 8);
   assert.equal(Model.settings({borderPadding: -2}, []).borderPadding, 0);
   assert.equal(Model.settings({borderPadding: 30}, []).borderPadding, 24);
+  assert.equal(Model.settings({innerPadding: -2}, []).innerPadding, 0);
+  assert.equal(Model.settings({innerPadding: 50}, []).innerPadding, 40);
+  assert.equal(Model.settings({hoverPadding: -2}, []).hoverPadding, 0);
+  assert.equal(Model.settings({hoverPadding: 50}, []).hoverPadding, 40);
   assert.equal(Model.settings({indicatorGap: -2}, []).indicatorGap, 0);
   assert.equal(Model.settings({indicatorGap: 30}, []).indicatorGap, 20);
 });
@@ -79,6 +86,7 @@ test("border padding and indicator gap affect cross-axis thickness, not end padd
   assert.equal(baseThickness, 64);
   assert.equal(Model.dockBaseThickness(44, 5, 3, "pill"), baseThickness + 2);
   assert.equal(Model.dockBaseThickness(44, 4, 4, "pill"), baseThickness + 1);
+  assert.equal(Model.dockBaseThickness(44, 4, 3, "pill", 10), baseThickness + 10);
   assert.equal(Model.dockBaseThickness(44, 4, 3, "hidden"), 54);
   assert.equal(Model.dockIndicatorClearance("hidden", 10), 0);
   assert.equal(Model.dockIndicatorClearance("dot", 3), 10);
@@ -87,6 +95,19 @@ test("border padding and indicator gap affect cross-axis thickness, not end padd
   assert.equal(Model.indicatorThickness("dot", false), 5);
   assert.equal(Model.indicatorThickness("dot", true), 7);
   assert.equal(Model.indicatorThickness("hidden", true), 0);
+});
+
+test("shelf base thickness applies hover clearance and inner-side padding independently", () => {
+  const configuredIconSize = 64;
+  const renderedIconSize = Model.appIconDisplaySize(configuredIconSize);
+  const clearance = Model.dockIndicatorClearance("pill", 7);
+
+  assert.equal(renderedIconSize, 54);
+  const hoverPadding = Model.settings({iconSize: configuredIconSize}, []).hoverPadding;
+  const baseThickness = Model.dockBaseThickness(renderedIconSize, 0, 7, "pill", 0, hoverPadding);
+  assert.equal(hoverPadding, configuredIconSize - renderedIconSize);
+  assert.equal(baseThickness, configuredIconSize + clearance + 2);
+  assert.equal(Model.dockBaseThickness(renderedIconSize, 0, 7, "pill", 8, hoverPadding), baseThickness + 8);
 });
 
 test("end padding adjusts only the dock's long-axis length", () => {

@@ -19,6 +19,7 @@ PanelWindow {
     return special && special.id !== 0 ? [workspace.id, special.id] : [workspace.id];
   }
   readonly property int iconSize: dock.preferences.iconSize
+  readonly property int displayIconSize: Model.appIconDisplaySize(iconSize)
   readonly property int borderInset: dock.preferences.borderPadding
   readonly property int endInset: dock.preferences.endPadding
   readonly property int indicatorGap: dock.preferences.indicatorGap
@@ -294,9 +295,10 @@ PanelWindow {
 
   Item {
     id: shelf
-    readonly property int baseThickness: Model.dockBaseThickness(panel.iconSize, panel.borderInset,
-      panel.indicatorGap, panel.dock.preferences.indicatorStyle)
-    readonly property int reservedThickness: Model.reservedDockThickness(panel.iconSize,
+    readonly property int baseThickness: Model.dockBaseThickness(panel.displayIconSize, panel.borderInset,
+      panel.indicatorGap, panel.dock.preferences.indicatorStyle, panel.dock.preferences.innerPadding,
+      panel.dock.preferences.hoverPadding)
+    readonly property int reservedThickness: Model.reservedDockThickness(panel.displayIconSize,
       panel.dock.preferences.magnification,
       panel.borderInset + Model.dockIndicatorClearance(panel.dock.preferences.indicatorStyle, panel.indicatorGap),
       panel.launchLift, baseThickness)
@@ -455,7 +457,7 @@ PanelWindow {
                   : (slot.width - width) / 2
                 y: panel.vertical ? (slot.height - height) / 2
                   : (panel.nearEdge ? edgeInset : slot.height - height - edgeInset) + offset
-                width: Model.appIconDisplaySize(panel.iconSize)
+                width: panel.displayIconSize
                 height: width
                 source: panel.dock.iconFor(slot.modelData)
                 sourceSize.width: 96
