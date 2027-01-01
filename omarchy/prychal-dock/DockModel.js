@@ -109,6 +109,7 @@ function settings(value, initialPins) {
     previews: input.previews !== false,
     livePreviews: input.livePreviews === true,
     switcherLayout: ["carousel", "grid"].includes(input.switcherLayout) ? input.switcherLayout : "carousel",
+    switcherEnabled: input.switcherEnabled === true,
     unreadBadges: input.unreadBadges !== false,
     attentionDots: input.attentionDots !== false,
     countOtherApps: input.countOtherApps !== false
@@ -246,6 +247,24 @@ function switcherStep(index, count, direction, columns, vertical) {
   const column = index % columnCount;
   const nextRow = (row + direction + rowCount) % rowCount;
   return Math.min(nextRow * columnCount + column, count - 1);
+}
+
+function switcherCloseSelection(index, count) {
+  return count < 2 ? -1 : (index + 1) % count;
+}
+
+function reconcileSwitcherEntries(entries, selected, openWindows) {
+  const remaining = entries.filter(entry => entry.window && openWindows.has(entry.window));
+  if (remaining.length === entries.length)
+    return {entries, selected};
+  const selectedEntry = entries[selected];
+  const selectedIndex = remaining.indexOf(selectedEntry);
+  return {
+    entries: remaining,
+    selected: selectedIndex >= 0
+      ? selectedIndex
+      : (remaining.length ? Math.min(Math.max(selected, 0), remaining.length - 1) : -1)
+  };
 }
 
 function busctlMessage(line) {
@@ -717,6 +736,33 @@ function dockObstructed(clients, dock) {
   });
 }
 
+function deferSwitcherBindingSync(root, callLater) {
+  if (!root.switcherBindingSyncPending)
+    return false;
+  root.switcherBindingSyncPending = false;
+  callLater(() => root.synchronizeSwitcherBindings());
+  return true;
+}
+
+function startSwitcherBindingProcess(root, process, competingProcess, command) {
+  if (process.running || competingProcess.running) {
+    root.switcherBindingSyncPending = true;
+    return false;
+  }
+  root.switcherBindingOutput = "";
+  process.exec(command);
+  return true;
+}
+
+function deferSwitcherBindingResolution(root, staleBindingsFound, callLater) {
+  callLater(() => {
+    if (root.committedPreferences.switcherEnabled)
+      root.applySwitcherBindings();
+    else if (staleBindingsFound)
+      root.reloadHyprlandBindings();
+  });
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
     allWindowsParked,
@@ -742,8 +788,13 @@ if (typeof module !== "undefined") {
     restoreAllCommand,
     reservedDockThickness,
     settings,
+    reconcileSwitcherEntries,
     switcherEntries,
+    switcherCloseSelection,
     switcherStep,
+    deferSwitcherBindingSync,
+    startSwitcherBindingProcess,
+    deferSwitcherBindingResolution,
     timings,
     normalizeLauncherAppId,
     updateUrgentAddresses,

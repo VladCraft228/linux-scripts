@@ -60,7 +60,7 @@ PanelWindow {
     if (!entry?.window)
       return;
     if (index === selected)
-      selected = entries.length > 1 ? (index + 1) % entries.length : -1;
+      selected = Model.switcherCloseSelection(index, entries.length);
     entry.window.close();
   }
 
@@ -74,13 +74,11 @@ PanelWindow {
         for (const window of app.windows)
           openWindows.add(window);
       }
-      const current = switcher.entries[switcher.selected];
-      const remaining = switcher.entries.filter(entry => entry.window && openWindows.has(entry.window));
-      if (remaining.length === switcher.entries.length)
+      const next = Model.reconcileSwitcherEntries(switcher.entries, switcher.selected, openWindows);
+      if (next.entries.length === switcher.entries.length)
         return;
-      const index = remaining.indexOf(current);
-      switcher.entries = remaining;
-      switcher.selected = index >= 0 ? index : Math.min(switcher.selected, remaining.length - 1);
+      switcher.entries = next.entries;
+      switcher.selected = next.selected;
     }
   }
 

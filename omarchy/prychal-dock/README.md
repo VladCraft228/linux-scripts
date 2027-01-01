@@ -15,8 +15,8 @@ has not been verified.
   The Gio badge monitor falls back to `busctl` when PyGObject is unavailable.
 - `desktop-file-utils` is optional and only needed to import standalone
   `.desktop` files by dropping them onto the dock.
-- Hyprland Lua dispatchers are needed for the optional visual Alt+Tab
-  switcher. The titlebar override is optional and requires `hyprbars`.
+- The titlebar override is optional and requires `hyprbars`. The built-in
+  Alt+Tab switcher uses Omarchy's Hyprland Lua runtime.
 
 The optional `nativeApps` IPC action loads Omarchy's built-in `AppLibrary.qml`
 and `AppGrid.qml`. This compatibility adapter is isolated from the main dock
@@ -31,7 +31,8 @@ target="$HOME/.config/omarchy/plugins/vladcraft228.prychal-dock"
 omarchy plugin validate . &&
 mkdir -p -- "$target" &&
 cp -- ./*.qml DockModel.js import-launchers.sh launch-desktop.py \
-  badge-monitor.py hyprland-titlebars.lua manifest.json prychal-dock.svg "$target/" &&
+  badge-monitor.py hyprland-titlebars.lua switcher-bindings.lua manifest.json \
+  prychal-dock.svg "$target/" &&
 omarchy-shell shell rescanPlugins
 ```
 
@@ -127,10 +128,10 @@ omarchy plugin enable vladcraft228.prychal-dock && omarchy restart shell
   (color, width, and opacity).
   **Neighbor magnification** sets the share of the hovered icon's zoom applied
   to its closest neighbors. **Behavior** controls previews, auto-hide timing,
-  the switcher layout and reset. **Indicators** controls running-app marker
-  shape, the gap between each marker and its app icon, and active/running
-  colors. Its **Notifications** section controls unread count badges,
-  attention dots and whether notifications are counted for other apps.
+  the switcher toggle and layout, and reset. **Indicators** controls
+  running-app marker shape, the gap between each marker and its app icon, and
+  active/running colors. Its **Notifications** section controls unread count
+  badges, attention dots and whether notifications are counted for other apps.
 - Enter a color as `#RRGGBB` or select **Theme** to use the shell color. Slider
   changes preview while dragging and save on release. **Reset settings…** keeps
   pinned apps and their order.
@@ -152,54 +153,60 @@ Preferences and pins are stored in `~/.config/omarchy/prychal-dock.json`.
 
 ## Tests
 
-The model tests use Node.js, and launcher selection is tested with Python's
-standard library.
+The model tests use Node.js, the managed binding lifecycle uses Lua, and
+launcher selection is tested with Python's standard library.
 
 ```sh
 node --test tests/model.test.cjs &&
+lua tests/switcher-bindings.test.lua &&
 python3 -B -m unittest discover -s tests -p 'test_*.py'
 ```
 
 ## Alt+Tab window switcher
 
-To use Prychal's visual switcher, add these bindings after Omarchy's defaults
-in your user Hyprland bindings. They replace the two stock cycle shortcuts
-only when you add them. Release Alt to switch, or press Escape to cancel.
+Enable **Enable Alt+Tab Window Switcher** in the **Behavior** section of Dock
+Settings. It is off by default. Prychal registers the bindings automatically;
+no user Hyprland configuration edit, command, or computer restart is needed.
 
-```lua
-hl.unbind("ALT + TAB")
-hl.unbind("ALT + SHIFT + TAB")
-hl.bind("ALT + TAB", hl.dsp.event("prychal.switch.next"))
-hl.bind("ALT + SHIFT + TAB", hl.dsp.event("prychal.switch.previous"))
--- Hyprland reports XKB keycodes (evdev + 8): 64 = Alt_L, 108 = Alt_R.
-do
-  local down = {}
-  local commit = hl.dsp.event("prychal.switch.commit")
-  hl.on("input.keyboard.key", function(code, _, state)
-    if code ~= 64 and code ~= 108 then
-      return
-    end
-    if state == 1 then
-      down[code] = true
-    elseif state == 0 then
-      down[code] = nil
-      if next(down) == nil then
-        hl.dispatch(commit)
-      end
-    end
-  end)
-end
-```
+- **Alt+Tab** opens the switcher and advances through windows in MRU order.
+- **Alt+Shift+Tab** moves backwards. Releasing Alt activates the selection.
+- **Escape** cancels without changing the active window.
+- **Left/Right** move between cards; **Up/Down** move between grid rows.
+- **Delete** closes the selected window. Clicking a card activates it
+  immediately.
 
-The switcher lists recently focused windows first and also shows minimized
-windows. A fullscreen window minimized through Prychal returns to the
-fullscreen state it had before minimization. Click a switcher card to commit
-that selection immediately. Under **Behavior**, **Switcher layout** selects
-the default horizontal carousel or a grid. The grid uses up to 90% of the
-screen width, shows at most three rows before scrolling, and supports Left/Right
-to move one card and Up/Down to move one row. Alt-release commits, Escape
-cancels, and Delete closes the selected window in either layout. The dock's
-`info` IPC method returns JSON with the release and component interface versions.
+The switcher includes windows from other workspaces and windows parked in
+`special:minimized`. A fullscreen window minimized through Prychal returns to
+its previous fullscreen state. Under **Behavior**, **Switcher layout** selects
+the horizontal carousel or grid. The grid scrolls when it has more than three
+rows. Disabling the toggle reloads the current Hyprland configuration so its
+original Alt+Tab bindings are restored; this is automatic and does not restart
+the shell or computer. Only the two Alt+Tab combinations are overridden while
+enabled, and the user's configuration is never edited. Users who previously
+added the old manual Lua snippet should remove that legacy snippet once; it
+would otherwise be reloaded as their own binding when the switcher is disabled.
+
+The toggle requires the Omarchy 4.6 Hyprland Lua runtime. Existing Alt+Tab
+user bindings are temporarily replaced while it is enabled. The dock's `info`
+IPC method returns JSON with the release and component interface versions.
+
+### Manual test checklist (Omarchy 4.6 + Hyprland)
+
+1. With the setting off, verify Alt+Tab uses the desktop's original window
+   cycling behavior.
+2. Enable the switcher in **Dock Settings → Behavior**; test Alt+Tab, repeated
+   presses, Alt+Shift+Tab, releasing Shift before Alt, releasing Alt to commit,
+   and Escape to cancel.
+3. Test Left/Right, grid Up/Down, Delete, card close buttons, and mouse
+   activation. Confirm windows on other workspaces and in `special:minimized`
+   appear; restoring a parked fullscreen window should preserve fullscreen.
+4. Toggle the setting off and verify the original shortcuts work immediately.
+   Enable and disable it several times; each press should advance exactly once.
+5. Restart the Quickshell service with the feature both on and off. Confirm the
+   preference persists, active bindings still work once, and disabled mode
+   does not leave Prychal bindings behind.
+6. With the feature enabled, reload Hyprland's configuration and verify the
+   switcher bindings are reinstalled without editing the user's config.
 
 ## Remove
 

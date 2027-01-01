@@ -676,6 +676,11 @@ Column {
         onChosen: value => settings.dock.save({autoHideMode: value})
       }
       SettingsSwitch {
+        label: "Enable Alt+Tab Window Switcher"
+        checked: settings.dock.preferences.switcherEnabled
+        onToggled: settings.dock.save({switcherEnabled: checked})
+      }
+      SettingsSwitch {
         label: "Window previews"
         checked: settings.dock.preferences.previews
         onToggled: settings.dock.save({previews: checked})

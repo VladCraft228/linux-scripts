@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "vladcraft228.prychal-dock",
   "name": "Prychal Dock",
-  "version": "0.1.40",
+  "version": "0.1.41",
   "author": "Vladyslav Havryliuk",
   "license": "MIT",
-  "description": "An application dock with pinned apps, window previews, and edge reveal for Omarchy.",
+  "description": "An Omarchy application dock with window previews, edge reveal, and an optional Alt+Tab switcher.",
   "kinds": [
     "service"
   ],

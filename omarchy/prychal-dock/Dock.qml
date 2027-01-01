@@ -28,6 +28,8 @@ Item {
   property var launcherEntries: new Map()
   property var notificationCalls: new Map()
   property var notificationEntries: new Map()
+  property bool switcherBindingSyncPending: false
+  property string switcherBindingOutput: ""
   readonly property var notificationCounts: Model.notificationCounts(notificationEntries)
   property int monitorBackoffMs: 1000
   readonly property bool debugBadges: Quickshell.env("PRYCHAL_DEBUG") === "1"
@@ -241,6 +243,7 @@ Item {
   }
 
   function loadPreferences(text) {
+    const switcherWasEnabled = committedPreferences.switcherEnabled;
     let parsed;
     try {
       parsed = JSON.parse(text);
@@ -252,19 +255,63 @@ Item {
         "Invalid dock settings", "prychal-dock.json is invalid. Fix or remove it to restore saved dock settings."]);
       committedPreferences = Model.settings({}, initialPins());
       settingsReady = true;
+      if (switcherWasEnabled)
+        switcher.cancel();
+      synchronizeSwitcherBindings();
       return false;
     }
     committedPreferences = Model.settings(parsed, initialPins());
     settingsReady = true;
+    if (switcherWasEnabled && !committedPreferences.switcherEnabled)
+      switcher.cancel();
+    synchronizeSwitcherBindings();
     return true;
   }
 
   function save(values) {
     if (!settingsReady)
       return;
+    const switcherWasEnabled = committedPreferences.switcherEnabled;
     committedPreferences = Model.settings(Object.assign({}, committedPreferences, values), []);
     clearPreview();
     settingsSave.restart();
+    if (switcherWasEnabled !== committedPreferences.switcherEnabled) {
+      if (!committedPreferences.switcherEnabled)
+        switcher.cancel();
+      synchronizeSwitcherBindings();
+    }
+  }
+
+  function applySwitcherBindings() {
+    const path = decodeURIComponent(String(Qt.resolvedUrl("switcher-bindings.lua"))
+      .replace(/^file:\/\//, ""));
+    const expression = "dofile(" + JSON.stringify(path) + ")";
+    runSwitcherBindingCommand(["hyprctl", "eval", expression]);
+  }
+
+  function runSwitcherBindingCommand(command) {
+    Model.startSwitcherBindingProcess(root, switcherBindings, staleSwitcherBindings, command);
+  }
+
+  function synchronizeSwitcherBindings() {
+    if (!settingsReady)
+      return;
+    if (committedPreferences.switcherEnabled) {
+      applySwitcherBindings();
+      return;
+    }
+    Model.startSwitcherBindingProcess(root, staleSwitcherBindings, switcherBindings,
+      ["hyprctl", "binds", "-j"]);
+  }
+
+  function reloadHyprlandBindings() {
+    runSwitcherBindingCommand(["hyprctl", "reload"]);
+  }
+
+  function switcherBindingError(message) {
+    console.warn("Prychal Dock: could not update Alt+Tab bindings", message);
+    Quickshell.execDetached(["omarchy-notification-send", "--app-name", "Prychal Dock",
+      "Could not update Alt+Tab bindings", String(message)]);
   }
 
   function preview(key, value) {
@@ -684,6 +731,53 @@ Item {
   SelectedAppIcons { id: selectedIcons }
   AppVersions { id: packageVersions; omarchyPath: root.omarchyPath }
 
+  Process {
+    id: switcherBindings
+    stdout: SplitParser { onRead: line => root.switcherBindingOutput += line + "\n" }
+    stderr: SplitParser { onRead: line => console.warn("Prychal Dock switcher:", line) }
+    onExited: (exitCode, exitStatus) => {
+      const response = root.switcherBindingOutput.trim();
+      if (exitCode !== 0 || exitStatus !== 0 || (response && response !== "ok"))
+        Qt.callLater(() => root.switcherBindingError(
+          response || "Hyprland returned exit code " + exitCode + "."));
+      Model.deferSwitcherBindingSync(root, callback => Qt.callLater(callback));
+    }
+  }
+
+  Process {
+    id: staleSwitcherBindings
+    stdout: SplitParser { onRead: line => root.switcherBindingOutput += line + "\n" }
+    stderr: SplitParser { onRead: line => console.warn("Prychal Dock switcher:", line) }
+    onExited: (exitCode, exitStatus) => {
+      if (root.switcherBindingSyncPending) {
+        Model.deferSwitcherBindingSync(root, callback => Qt.callLater(callback));
+        return;
+      }
+      if (exitCode !== 0 || exitStatus !== 0) {
+        Qt.callLater(() => root.switcherBindingError(
+          "Could not inspect current Hyprland bindings."));
+        return;
+      }
+      let bindings;
+      try {
+        bindings = JSON.parse(root.switcherBindingOutput);
+      } catch (error) {
+        Qt.callLater(() => root.switcherBindingError(
+          "Hyprland returned invalid binding data."));
+        return;
+      }
+      if (!Array.isArray(bindings)) {
+        Qt.callLater(() => root.switcherBindingError(
+          "Hyprland returned an unexpected binding list."));
+        return;
+      }
+      const staleBindingsFound = bindings.some(binding =>
+        String(binding.description || "").startsWith("Prychal Dock switcher:"));
+      Model.deferSwitcherBindingResolution(root, staleBindingsFound,
+        callback => Qt.callLater(callback));
+    }
+  }
+
   FileView {
     path: Quickshell.env("HOME") + "/.config/omarchy/shell.json"
     preload: true
@@ -798,7 +892,7 @@ Item {
       else if (event.name === "activewindowv2")
         root.urgentAddresses = Model.updateUrgentAddresses(root.urgentAddresses,
           String(event.data || "").split(",")[0], false);
-      if (event.name === "custom") {
+      if (event.name === "custom" && root.committedPreferences.switcherEnabled) {
         if (event.data === "prychal.switch.next")
           switcher.step(1);
         else if (event.data === "prychal.switch.previous")
@@ -806,6 +900,8 @@ Item {
         else if (event.data === "prychal.switch.commit")
           switcher.commit();
       }
+      if (event.name === "configreloaded" && root.committedPreferences.switcherEnabled)
+        root.applySwitcherBindings();
       if (event.name === "fullscreen")
         Qt.callLater(Hyprland.refreshWorkspaces);
       if (root.committedPreferences.autoHide && root.committedPreferences.autoHideMode === "overlap"

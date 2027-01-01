@@ -1,6 +1,16 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
 const Model = require("../DockModel.js");
+
+function deferredQueue() {
+  const callbacks = [];
+  return {
+    callLater: callback => callbacks.push(callback),
+    flush: () => callbacks.splice(0).forEach(callback => callback()),
+    get length() { return callbacks.length; }
+  };
+}
 
 test("keyed windows retain their toplevel as stable identity", () => {
   const first = {};
@@ -54,6 +64,9 @@ test("switcher layout setting defaults old settings to carousel", () => {
   assert.equal(Model.settings({}, []).switcherLayout, "carousel");
   assert.equal(Model.settings({switcherLayout: "grid"}, []).switcherLayout, "grid");
   assert.equal(Model.settings({switcherLayout: "unknown"}, []).switcherLayout, "carousel");
+  assert.equal(Model.settings({}, []).switcherEnabled, false);
+  assert.equal(Model.settings({switcherEnabled: true}, []).switcherEnabled, true);
+  assert.equal(Model.settings({switcherEnabled: 1}, []).switcherEnabled, false);
   assert.equal(Model.settings({}, []).unreadBadges, true);
   assert.equal(Model.settings({}, []).attentionDots, true);
   assert.equal(Model.settings({}, []).countOtherApps, true);
@@ -132,6 +145,155 @@ test("grid switcher navigation moves by column and wraps", () => {
   assert.equal(Model.switcherStep(0, 8, -1, 3, true), 6);
   assert.equal(Model.switcherStep(0, 8, -1, 3, false), 7);
   assert.equal(Model.switcherStep(0, 0, 1, 3, true), -1);
+});
+
+test("switcher navigation wraps in both directions and closes onto the next entry", () => {
+  assert.equal(Model.switcherStep(2, 3, 1, 3, false), 0);
+  assert.equal(Model.switcherStep(0, 3, -1, 3, false), 2);
+  assert.equal(Model.switcherCloseSelection(0, 3), 1);
+  assert.equal(Model.switcherCloseSelection(2, 3), 0);
+  assert.equal(Model.switcherCloseSelection(0, 1), -1);
+});
+
+test("switcher removes closed windows and retains or repairs the selected entry", () => {
+  const first = {};
+  const second = {};
+  const third = {};
+  const entries = [first, second, third].map(window => ({key: window, window}));
+
+  assert.deepEqual(Model.reconcileSwitcherEntries(entries, 1, new Set([first, third])), {
+    entries: [entries[0], entries[2]],
+    selected: 1
+  });
+  assert.deepEqual(Model.reconcileSwitcherEntries(entries, 1, new Set([first, second, third])), {
+    entries,
+    selected: 1
+  });
+  assert.deepEqual(Model.reconcileSwitcherEntries(entries, 1, new Set()), {
+    entries: [],
+    selected: -1
+  });
+});
+
+test("pending binding sync defers until exit and observes ON to OFF changes", () => {
+  const deferred = deferredQueue();
+  const calls = [];
+  const root = {
+    switcherBindingSyncPending: true,
+    committedPreferences: {switcherEnabled: true},
+    processRunning: true,
+    synchronizeSwitcherBindings() {
+      assert.equal(this.processRunning, false);
+      calls.push(this.committedPreferences.switcherEnabled ? "apply" : "inspect");
+    }
+  };
+
+  assert.equal(Model.deferSwitcherBindingSync(root, deferred.callLater), true);
+  assert.equal(root.switcherBindingSyncPending, false);
+  assert.equal(deferred.length, 1);
+  root.processRunning = false;
+  root.committedPreferences.switcherEnabled = false;
+  deferred.flush();
+
+  assert.deepEqual(calls, ["inspect"]);
+});
+
+test("pending binding sync defers until exit and observes OFF to ON changes", () => {
+  const deferred = deferredQueue();
+  const calls = [];
+  const root = {
+    switcherBindingSyncPending: true,
+    committedPreferences: {switcherEnabled: false},
+    processRunning: true,
+    synchronizeSwitcherBindings() {
+      assert.equal(this.processRunning, false);
+      calls.push(this.committedPreferences.switcherEnabled ? "apply" : "inspect");
+    }
+  };
+
+  assert.equal(Model.deferSwitcherBindingSync(root, deferred.callLater), true);
+  root.processRunning = false;
+  root.committedPreferences.switcherEnabled = true;
+  deferred.flush();
+
+  assert.deepEqual(calls, ["apply"]);
+});
+
+test("pending sync is retried when another process starts before the deferred callback", () => {
+  const deferred = deferredQueue();
+  const makeProcess = () => ({
+    running: false,
+    commands: [],
+    exec(command) {
+      this.commands.push(command);
+      this.running = true;
+    }
+  });
+  const switcherBindings = makeProcess();
+  const staleSwitcherBindings = makeProcess();
+  const root = {
+    switcherBindingSyncPending: true,
+    switcherBindingOutput: "previous output",
+    synchronizeSwitcherBindings() {
+      Model.startSwitcherBindingProcess(this, switcherBindings, staleSwitcherBindings, ["apply"]);
+    }
+  };
+
+  Model.deferSwitcherBindingSync(root, deferred.callLater);
+  staleSwitcherBindings.running = true;
+  deferred.flush();
+
+  assert.equal(root.switcherBindingSyncPending, true);
+  assert.deepEqual(switcherBindings.commands, []);
+
+  staleSwitcherBindings.running = false;
+  assert.equal(Model.deferSwitcherBindingSync(root, deferred.callLater), true);
+  assert.equal(root.switcherBindingSyncPending, false);
+  deferred.flush();
+
+  assert.deepEqual(switcherBindings.commands, [["apply"]]);
+  assert.equal(root.switcherBindingSyncPending, false);
+});
+
+test("stale binding resolution defers cleanup and rechecks the latest preference", () => {
+  const deferred = deferredQueue();
+  const calls = [];
+  const root = {
+    committedPreferences: {switcherEnabled: true},
+    applySwitcherBindings: () => calls.push("apply"),
+    reloadHyprlandBindings: () => calls.push("reload")
+  };
+
+  Model.deferSwitcherBindingResolution(root, true, deferred.callLater);
+  root.committedPreferences.switcherEnabled = false;
+  assert.deepEqual(calls, []);
+  deferred.flush();
+
+  assert.deepEqual(calls, ["reload"]);
+});
+
+test("disabled startup defers reload when stale Prychal bindings are found", () => {
+  const deferred = deferredQueue();
+  const calls = [];
+  const root = {
+    committedPreferences: {switcherEnabled: false},
+    applySwitcherBindings: () => calls.push("apply"),
+    reloadHyprlandBindings: () => calls.push("reload")
+  };
+
+  Model.deferSwitcherBindingResolution(root, true, deferred.callLater);
+  assert.deepEqual(calls, []);
+  deferred.flush();
+
+  assert.deepEqual(calls, ["reload"]);
+});
+
+test("both switcher Process handlers use deferred lifecycle helpers", () => {
+  const source = fs.readFileSync(require.resolve("../Dock.qml"), "utf8");
+  assert.equal((source.match(/Model\.deferSwitcherBindingSync\(root,/g) || []).length, 2);
+  assert.equal((source.match(/Model\.deferSwitcherBindingResolution\(root,/g) || []).length, 1);
+  assert.equal((source.match(/Model\.startSwitcherBindingProcess\(root,/g) || []).length, 2);
+  assert.doesNotMatch(source, /(?:switcherBindings|staleSwitcherBindings)\.exec\(/);
 });
 
 test("LauncherEntry JSON updates retain partial values and normalize Telegram IDs", () => {
