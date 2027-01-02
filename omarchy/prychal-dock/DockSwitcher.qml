@@ -180,12 +180,14 @@ PanelWindow {
           radius: 4
           color: Commons.Util.alpha(Commons.Color.background, 0.76)
 
-          Image {
+          ThemeAppIcon {
             id: icon
             anchors { left: parent.left; leftMargin: 6; verticalCenter: parent.verticalCenter }
             width: Model.appIconDisplaySize(20)
             height: width
             source: switcher.dock.iconFor(card.modelData.app)
+            themeAdaptive: card.modelData.app.settings === true
+            tintColor: Commons.Color.menu.selectedText
             fillMode: Image.PreserveAspectFit
           }
 

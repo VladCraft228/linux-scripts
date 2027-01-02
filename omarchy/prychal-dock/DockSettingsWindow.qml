@@ -105,13 +105,15 @@ Window {
     Row {
       id: brand
       anchors { left: parent.left; right: parent.right; top: parent.top }
-      height: 30
+      height: 34
       spacing: 9
-      Image {
+      ThemeAppIcon {
         source: "prychal-dock.svg"
-        width: 24
-        height: 24
-        sourceSize: Qt.size(48, 48)
+        width: 30
+        height: 30
+        sourceSize: Qt.size(60, 60)
+        themeAdaptive: true
+        tintColor: Commons.Color.menu.selectedText
         anchors.verticalCenter: parent.verticalCenter
       }
       Text {

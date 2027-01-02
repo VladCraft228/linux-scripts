@@ -499,7 +499,7 @@ PanelWindow {
                 Behavior on y { enabled: !slot.dragged; NumberAnimation { duration: panel.motionDuration(120) } }
               }
 
-              Image {
+              ThemeAppIcon {
                 id: appIcon
                 property real lift: 0
                 readonly property real offset: panel.nearEdge ? lift : -lift
@@ -512,6 +512,8 @@ PanelWindow {
                 width: panel.displayIconSize
                 height: width
                 source: panel.dock.iconFor(slot.modelData)
+                themeAdaptive: slot.modelData.settings === true
+                tintColor: Commons.Color.menu.selectedText
                 sourceSize.width: 96
                 sourceSize.height: 96
                 fillMode: Image.PreserveAspectFit
@@ -920,12 +922,14 @@ PanelWindow {
                 fillMode: Image.PreserveAspectCrop
               }
 
-              Image {
+              ThemeAppIcon {
                 anchors.centerIn: parent
                 width: Model.appIconDisplaySize(38)
                 height: width
                 visible: !cachedFrame.visible && (!capture.item || !capture.item.hasContent)
                 source: panel.dock.iconFor(panel.popupApp)
+                themeAdaptive: panel.popupApp?.settings === true
+                tintColor: Commons.Color.menu.selectedText
                 fillMode: Image.PreserveAspectFit
               }
             }
@@ -938,12 +942,14 @@ PanelWindow {
               color: Commons.Util.alpha(Commons.Color.background, 0.76)
               z: 1
 
-              Image {
+              ThemeAppIcon {
                 id: overlayIcon
                 anchors { left: parent.left; leftMargin: 6; verticalCenter: parent.verticalCenter }
                 width: Model.appIconDisplaySize(20)
                 height: width
                 source: panel.dock.iconFor(panel.popupApp)
+                themeAdaptive: panel.popupApp?.settings === true
+                tintColor: Commons.Color.menu.selectedText
                 fillMode: Image.PreserveAspectFit
               }
 

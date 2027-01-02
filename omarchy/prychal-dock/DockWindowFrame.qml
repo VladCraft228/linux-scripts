@@ -17,8 +17,24 @@ Item {
     height: frame.headerHeight
     color: Qt.tint(Commons.Color.background, Commons.Util.alpha(Commons.Color.menu.text, 0.08))
 
+    ThemeAppIcon {
+      id: windowIcon
+      anchors { left: parent.left; leftMargin: 9; verticalCenter: parent.verticalCenter }
+      width: 16
+      height: 16
+      source: "prychal-dock.svg"
+      themeAdaptive: true
+      tintColor: Commons.Color.menu.text
+    }
+
     Text {
-      anchors { left: parent.left; leftMargin: 12; right: tools.left; rightMargin: 8; verticalCenter: parent.verticalCenter }
+      anchors {
+        left: windowIcon.right
+        leftMargin: 7
+        right: tools.left
+        rightMargin: 8
+        verticalCenter: parent.verticalCenter
+      }
       text: frame.host.title
       textFormat: Text.PlainText
       elide: Text.ElideRight

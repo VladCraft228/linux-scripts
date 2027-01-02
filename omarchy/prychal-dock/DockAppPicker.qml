@@ -170,12 +170,14 @@ Item {
         }
         contentItem: Column {
           spacing: 3
-          Image {
+          ThemeAppIcon {
             anchors.horizontalCenter: parent.horizontalCenter
             width: Model.appIconDisplaySize(37)
             height: width
             sourceSize: Qt.size(64, 64)
             source: picker.dock.iconFor(tile.modelData)
+            themeAdaptive: tile.modelData.settings === true
+            tintColor: Commons.Color.menu.selectedText
             fillMode: Image.PreserveAspectFit
           }
           Text {
