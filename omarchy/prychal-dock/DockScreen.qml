@@ -724,13 +724,27 @@ PanelWindow {
       && panel.popupMode === "preview" && panel.popupApp && panel.popupApp.windows.length > 0
     readonly property bool showLabel: panel.popupMode === "label" && panel.popupApp !== null
     readonly property string appName: panel.popupApp ? Model.appLabel(panel.popupApp) : ""
+    readonly property int previewWindows: panel.popupApp ? panel.popupApp.windows.length : 0
+    readonly property bool previewRow: showPreview && panel.dock.preferences.previewLayout === "horizontal"
+    readonly property int visiblePreviewCards: Math.min(4, Math.max(1, previewWindows))
+    readonly property real previewWidth: previewRow
+      ? Math.min(visiblePreviewCards * 220 + (visiblePreviewCards - 1) * 8 + 14,
+          Math.max(0, panel.vertical ? depth : parent.width - 16))
+      : 234
+    readonly property real hScrollReserve: previewRow && previewWindows > 2
+      ? Math.max(12, hScroll.implicitHeight + 2) : 0
+    readonly property real contentHeightTarget: showMenu
+      ? menuColumn.implicitHeight
+      : (previewRow
+        ? header.implicitHeight + actions.spacing + actionsRow.implicitHeight + hScrollReserve
+        : header.implicitHeight + actions.spacing + actionsColumn.implicitHeight)
     readonly property real depth: Math.max(0, (panel.vertical ? parent.width : parent.height)
       - shelf.thickness - panel.inset + 19)
     visible: panel.revealed && (showLabel || showPreview || showMenu)
     width: Math.min(Math.max(0, panel.vertical ? depth : parent.width - 16),
-      showLabel ? Math.min(224, tooltipMetrics.advanceWidth + 20) : showPreview ? 304 : 216)
+      showLabel ? Math.min(224, tooltipMetrics.advanceWidth + 20) : showPreview ? popover.previewWidth : 216)
     height: Math.min(panel.vertical ? Math.max(0, parent.height - 16) : depth,
-      showLabel ? tooltipText.implicitHeight + 12 : popupScroller.contentHeight + 14)
+      showLabel ? tooltipText.implicitHeight + 12 : popover.contentHeightTarget + 14)
     x: panel.vertical ? (panel.nearEdge ? shelf.x + shelf.width - 19 : shelf.x + 19 - width)
       : Math.max(8, Math.min(parent.width - width - 8, panel.popupCenter - width / 2))
     y: panel.vertical ? Math.max(8, Math.min(parent.height - height - 8, panel.popupCenter - height / 2))
@@ -770,43 +784,58 @@ PanelWindow {
       anchors.fill: parent
       anchors.margins: 7
       clip: true
-      contentWidth: width
-      contentHeight: actions.height
+      contentWidth: popover.previewRow
+        ? Math.max(width, actionsRow.implicitWidth)
+        : width
+      contentHeight: popover.contentHeightTarget
+      flickableDirection: popover.previewRow ? Flickable.HorizontalFlick : Flickable.VerticalFlick
       boundsBehavior: Flickable.StopAtBounds
-      ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+      ScrollBar.vertical: ScrollBar {
+        id: vScroll
+        policy: popover.previewRow
+          ? ScrollBar.AlwaysOff
+          : (popover.showPreview && popover.previewWindows > 2 ? ScrollBar.AlwaysOn : ScrollBar.AsNeeded)
+      }
+      ScrollBar.horizontal: ScrollBar {
+        id: hScroll
+        policy: popover.previewRow && popover.previewWindows > 2
+          ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+      }
 
       Column {
         id: actions
-        width: parent.width
+        width: popupScroller.width
         spacing: 4
 
-        Text {
-          width: parent.width
-          leftPadding: 5
-          visible: popover.showPreview
-          text: popover.appName
-          textFormat: Text.PlainText
-          elide: Text.ElideRight
-          color: Commons.Color.foreground
-          font.family: Commons.Style.font.family
-          font.bold: true
-        }
-
-        Repeater {
-          model: ScriptModel {
-            objectProp: "key"
-            values: popover.visible && popover.showPreview
-              ? Model.keyedWindows(panel.popupApp.windows) : []
+          Text {
+            id: header
+            width: parent.width
+            leftPadding: 5
+            visible: popover.showPreview
+            text: popover.appName
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            color: Commons.Color.foreground
+            font.family: Commons.Style.font.family
+            font.bold: true
           }
+
+          Component {
+            id: previewCard
           Rectangle {
             id: card
             required property var modelData
             readonly property var targetWindow: modelData.window
-            width: actions.width
+            width: popover.previewRow ? 220
+              : Math.min(220, actions.width
+                - (popupScroller.contentHeight > popupScroller.height ? 9 : 0))
             height: 120
             radius: 8
+            clip: true
             color: Commons.Util.alpha(Commons.Color.foreground, 0.08)
-            border.color: targetWindow.activated ? Commons.Color.accent : "transparent"
+            border.width: 1
+            border.color: targetWindow.activated ? Commons.Color.accent
+              : Commons.Util.alpha(Commons.Color.foreground, 0.2)
 
             MouseArea {
               anchors.fill: parent
@@ -817,17 +846,20 @@ PanelWindow {
             }
 
             Item {
-              anchors { left: parent.left; right: parent.right; top: parent.top; margins: 5 }
-              height: 80
+              anchors.fill: parent
               clip: true
 
               Loader {
                 id: capture
                 anchors.fill: parent
                 active: !card.targetWindow.minimized && !panel.dock.isParked(card.targetWindow)
-                  && card.y < popupScroller.contentY + popupScroller.height
-                  && card.y + card.height > popupScroller.contentY
+                  && (popover.previewRow
+                    ? card.x < popupScroller.contentX + popupScroller.width
+                      && card.x + card.width > popupScroller.contentX
+                    : card.y < popupScroller.contentY + popupScroller.height
+                      && card.y + card.height > popupScroller.contentY)
                 sourceComponent: ScreencopyView {
+                  anchors.centerIn: parent
                   captureSource: card.targetWindow
                   constraintSize: Qt.size(330, 120)
                   paintCursor: false
@@ -836,6 +868,11 @@ PanelWindow {
                   property bool readingFrame: false
                   property bool alive: true
                   property var pendingGrab: null
+                  readonly property real ratio: sourceSize.width > 0 && sourceSize.height > 0
+                    ? sourceSize.width / sourceSize.height
+                    : parent.width / Math.max(1, parent.height)
+                  width: Math.max(parent.width, parent.height * ratio)
+                  height: Math.max(parent.height, parent.width / Math.max(0.01, ratio))
 
                   Component.onDestruction: {
                     alive = false;
@@ -855,7 +892,8 @@ PanelWindow {
                       liveFrame.pendingGrab = null;
                       if (dock && window)
                         dock.rememberPreview(window, result);
-                    }, Qt.size(Math.min(width, 240), height));
+                    }, Qt.size(Math.min(width, 240),
+                      Math.min(width, 240) / Math.max(0.01, ratio)));
                     if (token) {
                       pendingGrab = token;
                     } else {
@@ -879,7 +917,7 @@ PanelWindow {
                 visible: (!capture.item || !capture.item.hasContent) && status === Image.Ready
                 source: !capture.item || !capture.item.hasContent
                   ? panel.dock.previewFrame(card.targetWindow) : ""
-                fillMode: Image.PreserveAspectFit
+                fillMode: Image.PreserveAspectCrop
               }
 
               Image {
@@ -892,32 +930,122 @@ PanelWindow {
               }
             }
 
-            Text {
-              anchors { left: parent.left; right: closeWindow.left; verticalCenter: closeWindow.verticalCenter; leftMargin: 7; rightMargin: 5 }
-              text: card.targetWindow.title || (panel.popupApp ? panel.popupApp.key : "")
-              textFormat: Text.PlainText
-              elide: Text.ElideRight
-              color: Commons.Color.foreground
-              font.family: Commons.Style.font.family
+            Rectangle {
+              id: overlay
+              anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+              height: 30
+              radius: 4
+              color: Commons.Util.alpha(Commons.Color.background, 0.76)
+              z: 1
+
+              Image {
+                id: overlayIcon
+                anchors { left: parent.left; leftMargin: 6; verticalCenter: parent.verticalCenter }
+                width: Model.appIconDisplaySize(20)
+                height: width
+                source: panel.dock.iconFor(panel.popupApp)
+                fillMode: Image.PreserveAspectFit
+              }
+
+              Text {
+                anchors {
+                  left: overlayIcon.right
+                  leftMargin: 6
+                  right: parent.right
+                  rightMargin: 6
+                  verticalCenter: parent.verticalCenter
+                }
+                text: card.targetWindow.title || (panel.popupApp ? panel.popupApp.key : "")
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                color: Commons.Color.foreground
+                font.family: Commons.Style.font.family
+                font.pixelSize: Commons.Style.font.body
+              }
+            }
+
+            Rectangle {
+              id: borderOverlay
+              anchors.fill: parent
+              radius: card.radius
+              color: "transparent"
+              border.width: 1
+              border.color: targetWindow.activated ? Commons.Color.accent
+                : Commons.Util.alpha(Commons.Color.foreground, 0.2)
+              z: 3
             }
 
             Button {
               id: closeWindow
-              anchors { right: parent.right; bottom: parent.bottom; margins: 4 }
-              width: 30
-              height: 27
+              z: 2
+              hoverEnabled: true
+              HoverHandler { cursorShape: Qt.PointingHandCursor }
+              anchors { top: parent.top; right: parent.right; margins: 6 }
+              width: 28
+              height: 28
               text: "×"
               Accessible.name: "Close window"
+              font.pixelSize: 20
+              focusPolicy: Qt.NoFocus
+              contentItem: Text {
+                text: closeWindow.text
+                color: closeWindow.hovered ? Qt.hsla(0, 0, 1, 1) : Commons.Color.foreground
+                font: closeWindow.font
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+              }
+              background: Rectangle {
+                radius: 5
+                color: closeWindow.hovered
+                  ? Qt.hsla(0, 0.8, 0.6, 0.9) : Commons.Util.alpha(Commons.Color.background, 0.68)
+                border.color: closeWindow.hovered
+                  ? Qt.hsla(0, 0.8, 0.6, 1) : Commons.Util.alpha(Commons.Color.foreground, 0.28)
+              }
               onClicked: card.targetWindow.close()
             }
           }
-        }
+          }
 
-        Repeater {
-          model: {
-            if (!popover.visible)
-              return [];
-            if (panel.popupMode !== "menu" || !panel.popupApp)
+          Column {
+            id: actionsColumn
+            visible: popover.showPreview && !popover.previewRow
+            width: parent.width
+            spacing: 4
+            Repeater {
+              model: ScriptModel {
+                objectProp: "key"
+                values: popover.visible && popover.showPreview && !popover.previewRow
+                  ? Model.keyedWindows(panel.popupApp.windows) : []
+              }
+              delegate: previewCard
+            }
+          }
+
+          Row {
+            id: actionsRow
+            visible: popover.showPreview && popover.previewRow
+            spacing: 8
+            Repeater {
+              model: ScriptModel {
+                objectProp: "key"
+                values: popover.visible && popover.showPreview && popover.previewRow
+                  ? Model.keyedWindows(panel.popupApp.windows) : []
+              }
+              delegate: previewCard
+            }
+          }
+
+        Column {
+          id: menuColumn
+          width: parent.width
+          visible: popover.showMenu
+          spacing: 0
+
+          Repeater {
+            model: {
+              if (!popover.showMenu)
+                return [];
+              if (panel.popupMode !== "menu" || !panel.popupApp)
               return [];
             const app = panel.popupApp;
             const items = [];
@@ -992,7 +1120,7 @@ PanelWindow {
             id: menuRow
             required property var modelData
             width: actions.width
-            height: modelData.divider ? 7 : Math.max(30, menuBtn.font.pixelSize + 14)
+            height: modelData.divider ? 7 : Math.max(30, menuBtn.implicitHeight)
 
             Rectangle {
               visible: !!menuRow.modelData.divider
@@ -1032,6 +1160,7 @@ PanelWindow {
               }
             }
           }
+        }
         }
       }
     }

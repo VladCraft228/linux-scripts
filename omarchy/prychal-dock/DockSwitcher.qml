@@ -218,6 +218,8 @@ PanelWindow {
         ToolButton {
           id: closeButton
           z: 2
+          hoverEnabled: true
+          HoverHandler { cursorShape: Qt.PointingHandCursor }
           anchors { top: parent.top; right: parent.right; margins: 6 }
           width: 28
           height: 28
@@ -227,15 +229,17 @@ PanelWindow {
           font.pixelSize: 20
           contentItem: Text {
             text: closeButton.text
-            color: Commons.Color.foreground
+            color: closeButton.hovered ? Qt.hsla(0, 0, 1, 1) : Commons.Color.foreground
             font: closeButton.font
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
           }
           background: Rectangle {
             radius: 5
-            color: Commons.Util.alpha(Commons.Color.background, closeButton.hovered ? 0.92 : 0.68)
-            border.color: Commons.Util.alpha(Commons.Color.foreground, 0.28)
+            color: closeButton.hovered
+              ? Qt.hsla(0, 0.8, 0.6, 0.9) : Commons.Util.alpha(Commons.Color.background, 0.68)
+            border.color: closeButton.hovered
+              ? Qt.hsla(0, 0.8, 0.6, 1) : Commons.Util.alpha(Commons.Color.foreground, 0.28)
           }
           onClicked: switcher.closeWindow(card.index)
         }

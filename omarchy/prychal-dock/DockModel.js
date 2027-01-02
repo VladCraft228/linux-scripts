@@ -108,6 +108,8 @@ function settings(value, initialPins) {
     autoHideMode: input.autoHideMode === "workspace" ? "workspace" : "overlap",
     previews: input.previews !== false,
     livePreviews: input.livePreviews === true,
+    previewLayout: ["vertical", "horizontal"].includes(input.previewLayout)
+      ? input.previewLayout : "vertical",
     switcherLayout: ["carousel", "grid"].includes(input.switcherLayout) ? input.switcherLayout : "carousel",
     switcherEnabled: input.switcherEnabled === true,
     unreadBadges: input.unreadBadges !== false,

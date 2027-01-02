@@ -664,7 +664,7 @@ Column {
         visible: settings.dock.preferences.autoHide
         leftPadding: settings.labelWidth + 9
         font.pixelSize: fontSize - 1
-        color: Commons.Color.foregroundMuted
+        color: Commons.Color.muted
         font.family: settings.fontFamily
       }
       SettingsChoice {
@@ -690,6 +690,13 @@ Column {
         enabled: settings.dock.preferences.previews
         checked: settings.dock.preferences.livePreviews
         onToggled: settings.dock.save({livePreviews: checked})
+      }
+      SettingsChoice {
+        label: "Preview layout"
+        values: ["vertical", "horizontal"]
+        labels: ["Column", "Row"]
+        selected: settings.dock.preferences.previewLayout
+        onChosen: value => settings.dock.save({previewLayout: value})
       }
       SettingsChoice {
         label: "Switcher layout"

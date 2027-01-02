@@ -208,6 +208,12 @@ IPC method returns JSON with the release and component interface versions.
 6. With the feature enabled, reload Hyprland's configuration and verify the
    switcher bindings are reinstalled without editing the user's config.
 
+## Troubleshooting
+
+If `omarchy restart shell` leaves the shell hidden or not rendered in the
+active session, switch to TTY3 with `Ctrl+Alt+3` and run `omarchy restart shell`
+there, then return to the desktop session.
+
 ## Remove
 
 Restore parked windows before removing the dock, or restore them from the
