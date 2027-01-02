@@ -503,3 +503,35 @@ test("separators normalize to string array", () => {
   assert.deepEqual(Model.settings({separators: ["a", 1, "b"]}, []).separators, ["a", "b"]);
   assert.deepEqual(Model.settings({}, []).separators, []);
 });
+
+test("partitionByPinned keeps pinned order and appends running apps", () => {
+  const browser = {key: "browser", pinned: true, windows: []};
+  const files = {key: "files", pinned: true, windows: []};
+  const terminal = {key: "terminal", pinned: false, windows: []};
+
+  assert.deepEqual(
+    Model.partitionByPinned([files, terminal, browser]).map(app => app.key),
+    ["files", "browser", "terminal"]
+  );
+});
+
+test("partitionByPinned handles empty, all-pinned, and all-running input", () => {
+  const pinned = {key: "a", pinned: true};
+  const running = {key: "b", pinned: false};
+
+  assert.deepEqual(Model.partitionByPinned([]), []);
+  assert.deepEqual(Model.partitionByPinned([pinned]).map(app => app.key), ["a"]);
+  assert.deepEqual(Model.partitionByPinned([running]).map(app => app.key), ["b"]);
+});
+
+test("partitionByPinned preserves grouping of multiple windowed applications", () => {
+  const browser = {key: "browser", pinned: true, windows: ["w1", "w2"]};
+  const files = {key: "files", pinned: true, windows: []};
+  const terminal = {key: "terminal", pinned: false, windows: ["w3"]};
+  const editor = {key: "editor", pinned: false, windows: ["w4", "w5"]};
+
+  assert.deepEqual(
+    Model.partitionByPinned([browser, terminal, files, editor]).map(app => app.key),
+    ["browser", "files", "terminal", "editor"]
+  );
+});

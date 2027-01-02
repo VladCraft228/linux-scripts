@@ -310,8 +310,7 @@ PanelWindow {
       for (let i = 0; i < list.length; i++) {
         const item = list[i];
         const prev = i > 0 ? list[i - 1] : null;
-        const hasBefore = i > 0 && (seps.includes(item.key) || (prev && seps.includes("after:" + prev.key)));
-        if (hasBefore) count++;
+        if (i > 0 && (seps.includes(item.key) || (prev && seps.includes("after:" + prev.key)))) count++;
       }
       return count;
     }

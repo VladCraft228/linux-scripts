@@ -56,9 +56,10 @@ Item {
   })
   readonly property var apps: {
     const ordered = Model.orderedApps(groupedApps, sessionOrder);
+    const sectioned = Model.partitionByPinned(ordered);
     if (settingsOpen || committedPreferences.pinSettings)
-      return ordered.concat(settingsApp);
-    return ordered;
+      return sectioned.concat(settingsApp);
+    return sectioned;
   }
 
   onGroupedAppsChanged: {

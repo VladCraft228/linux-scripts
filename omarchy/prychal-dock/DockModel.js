@@ -671,6 +671,14 @@ function orderedApps(apps, order) {
     .concat(apps.filter(app => !ordered.has(app.key)));
 }
 
+function partitionByPinned(apps) {
+  const pinned = [];
+  const running = [];
+  for (const app of apps || [])
+    (app && app.pinned ? pinned : running).push(app);
+  return pinned.concat(running);
+}
+
 function moveApp(order, source, target) {
   const index = order.indexOf(source);
   if (index < 0 || target < 0 || target >= order.length || index === target)
@@ -792,9 +800,11 @@ if (typeof module !== "undefined") {
     switcherEntries,
     switcherCloseSelection,
     switcherStep,
+    partitionByPinned,
     deferSwitcherBindingSync,
     startSwitcherBindingProcess,
     deferSwitcherBindingResolution,
+    windowClickCommand,
     timings,
     normalizeLauncherAppId,
     updateUrgentAddresses,
