@@ -499,6 +499,19 @@ test("restore-all command validates addresses and preserves fullscreen restore t
   assert.equal((command.match(/address:0x1a/g) || []).length, 1);
 });
 
+test("window click command raises target and lowers only unpinned floating siblings on same workspace for maximized windows", () => {
+  assert.equal(Model.windowClickCommand("invalid", 0, false), "");
+  const command = Model.windowClickCommand("0x1a", 1, false);
+
+  assert.match(command, /alter_zorder\(\{ mode = "top", window = selector \}\)/);
+  assert.match(command, /current\.fullscreen == 1 or \(parked and restoreInternal == 1\)/);
+  assert.match(command, /not currentWs\.special/);
+  assert.match(command, /for i = #all, 1, -1 do/);
+  assert.match(command, /other\.workspace and other\.workspace\.id == currentWs\.id/);
+  assert.match(command, /other\.floating and not other\.pinned/);
+  assert.match(command, /alter_zorder\(\{ mode = "bottom", window = otherSel \}\)/);
+});
+
 test("separators normalize to string array", () => {
   assert.deepEqual(Model.settings({separators: ["a", 1, "b"]}, []).separators, ["a", "b"]);
   assert.deepEqual(Model.settings({}, []).separators, []);

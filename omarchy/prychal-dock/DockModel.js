@@ -130,6 +130,29 @@ function maximizeWindowCommand(address) {
 
 // Resolve focus and workspace inside Hyprland. The titlebar may target its own
 // window before Wayland reports the click's focus change.
+function lowerFloatingSiblingsLua() {
+  // Hyprland 0.57.2 does not visually lift a fullscreen:1 window above
+  // allowedOverFullscreen floating windows via alter_zorder("top") alone.
+  // Lowering unpinned floating siblings top-to-bottom drops them behind
+  // while preserving their relative z-order.
+  return `local current = hl.get_window(selector) or window
+      local currentWs = current and current.workspace
+      local maximized = current and (current.fullscreen == 1 or (parked and restoreInternal == 1))
+      if currentWs and not currentWs.special and maximized and type(hl.get_windows) == "function" then
+        local all = hl.get_windows() or {}
+        for i = #all, 1, -1 do
+          local other = all[i]
+          if other.address ~= current.address
+              and other.workspace and other.workspace.id == currentWs.id
+              and other.floating and not other.pinned then
+            local otherSel = tostring(other.address)
+            if not otherSel:match("^address:") then otherSel = "address:" .. otherSel end
+            hl.dispatch(hl.dsp.window.alter_zorder({ mode = "bottom", window = otherSel }))
+          end
+        end
+      end`;
+}
+
 function windowClickCommand(address, monitorId, toggleMinimize, forceMinimize = false) {
   const selector = windowSelector(address);
   if (!selector)
@@ -191,6 +214,7 @@ function windowClickCommand(address, monitorId, toggleMinimize, forceMinimize = 
         end
         hl.dispatch(hl.dsp.window.tag({ tag = "-" .. restoreTag, window = selector }))
       end
+      ${lowerFloatingSiblingsLua()}
       return raised
     end
 
@@ -806,6 +830,7 @@ if (typeof module !== "undefined") {
     deferSwitcherBindingSync,
     startSwitcherBindingProcess,
     deferSwitcherBindingResolution,
+    lowerFloatingSiblingsLua,
     windowClickCommand,
     timings,
     normalizeLauncherAppId,
